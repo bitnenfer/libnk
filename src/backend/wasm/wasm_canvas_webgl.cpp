@@ -1,30 +1,45 @@
 #include "wasm_canvas_webgl.h"
 #include <nk/app.h>
 
-static const char* spriteVertexShader = R"(
-precision mediump float;
+#if !NK_CANVAS_INSTANCED_SPRITES
+#error "The WebGL backend requires NK_CANVAS_INSTANCED_SPRITES"
+#endif
+
+static const char* spriteVertexShader = R"(#version 300 es
+precision highp float;
 uniform vec2 resolution;
-attribute vec2 vertPosition;
-attribute vec2 vertTexCoord;
-attribute vec4 vertColor;
-varying vec2 fragTexCoord;
-varying vec4 fragColor;
+layout(location = 0) in vec4 spriteTransform;
+layout(location = 1) in vec2 spriteTranslation;
+layout(location = 2) in vec2 spriteSize;
+layout(location = 3) in vec2 spriteOrigin;
+layout(location = 4) in float spriteRotation;
+layout(location = 5) in vec4 spriteTexRect;
+layout(location = 6) in vec4 spriteColor;
+out vec2 fragTexCoord;
+out vec4 fragColor;
 void main() {
-    vec4 position = vec4((vertPosition / resolution) * 2.0 - 1.0, 0.0, 1.0);
-    position.y = -position.y;
-    gl_Position = position;
-    fragTexCoord = vertTexCoord;
-    fragColor = vertColor;
+    vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+    vec2 local = (corner - spriteOrigin) * spriteSize;
+    float sr = sin(spriteRotation);
+    float cr = cos(spriteRotation);
+    vec2 rotated = vec2(cr * local.x - sr * local.y, sr * local.x + cr * local.y);
+    vec2 position = spriteTransform.xy * rotated.x +
+                    spriteTransform.zw * rotated.y + spriteTranslation;
+    gl_Position = vec4((position / resolution) * 2.0 - 1.0, 0.0, 1.0);
+    gl_Position.y = -gl_Position.y;
+    fragTexCoord = mix(spriteTexRect.xy, spriteTexRect.zw, corner);
+    fragColor = spriteColor;
 }
 )";
 
-static const char* spriteFragmentShader = R"(
+static const char* spriteFragmentShader = R"(#version 300 es
 precision mediump float;
 uniform sampler2D mainTexture;
-varying vec2 fragTexCoord;
-varying vec4 fragColor;
+in vec2 fragTexCoord;
+in vec4 fragColor;
+out vec4 outColor;
 void main() {
-    gl_FragColor = texture2D(mainTexture, fragTexCoord) * fragColor;
+    outColor = texture(mainTexture, fragTexCoord) * fragColor;
 }
 )";
 
@@ -116,7 +131,7 @@ NkWebGLInstance* nk::webgl::createInstance() {
         contextAttribs.preserveDrawingBuffer = false;
         contextAttribs.powerPreference = EM_WEBGL_POWER_PREFERENCE_DEFAULT;
         contextAttribs.failIfMajorPerformanceCaveat = false;
-        contextAttribs.majorVersion = 1;
+        contextAttribs.majorVersion = 2;
         contextAttribs.minorVersion = 0;
         contextAttribs.enableExtensionsByDefault = true;
         contextAttribs.explicitSwapControl = false;
@@ -157,10 +172,17 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
         compileGLShader(GL_FRAGMENT_SHADER, spriteFragmentShader);
     canvas->spriteProgram =
         compileGLProgram(canvas->spriteVertShader, canvas->spriteFragShader);
-    GLuint indexBuffer = (GLuint)canvas->base.gpuIndexBuffer;
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
-    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, NK_CANVAS_MAX_INDICES_BYTE_SIZE,
-                    canvas->base.indexBufferData());
+    glGenVertexArrays(1, &canvas->spriteVAO);
+    glBindVertexArray(canvas->spriteVAO);
+    for (GLuint location = 0; location < 7; ++location) {
+        glEnableVertexAttribArray(location);
+        glVertexAttribDivisor(location, 1);
+    }
+    glBindVertexArray(0);
+    canvas->resolutionLocation =
+        glGetUniformLocation(canvas->spriteProgram, "resolution");
+    canvas->mainTextureLocation =
+        glGetUniformLocation(canvas->spriteProgram, "mainTexture");
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_SCISSOR_TEST);
@@ -411,31 +433,19 @@ void nk::webgl::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
     nk::webgl::updateTextureAtlas(canvas, canvas->base.frameTextureAtlas);
 #endif
 
-    GLuint mainTextureLocation =
-        glGetUniformLocation(canvas->spriteProgram, "mainTexture");
-    GLuint resolutionLocation =
-        glGetUniformLocation(canvas->spriteProgram, "resolution");
-    GLuint vertPositionLocation =
-        glGetAttribLocation(canvas->spriteProgram, "vertPosition");
-    GLuint vertTexCoordLocation =
-        glGetAttribLocation(canvas->spriteProgram, "vertTexCoord");
-    GLuint vertColorLocation =
-        glGetAttribLocation(canvas->spriteProgram, "vertColor");
-
     glUseProgram(canvas->spriteProgram);
     glViewport(0, 0, (GLsizei)viewWidth, (GLsizei)viewHeight);
     glScissor(0, 0, (GLsizei)viewWidth, (GLsizei)viewHeight);
     glDepthRangef(0.0f, 1.0f);
-    glUniform2f(resolutionLocation, viewWidth, viewHeight);
-    glUniform1i(mainTextureLocation, 0);
+    glUniform2f(canvas->resolutionLocation, viewWidth, viewHeight);
+    glUniform1i(canvas->mainTextureLocation, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, canvas->renderTarget
                                           ? canvas->renderTarget->framebuffer
                                           : 0);
     glClearColor(canvas->clearColor[0], canvas->clearColor[1],
                  canvas->clearColor[2], canvas->clearColor[3]);
     glClear(GL_COLOR_BUFFER_BIT);
-    GLuint indexBuffer = (GLuint)canvas->base.gpuIndexBuffer;
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBindVertexArray(canvas->spriteVAO);
 
 #if NK_CANVAS_TEXTURE_ATLAS_ENABLED
     glActiveTexture(GL_TEXTURE0);
@@ -446,35 +456,44 @@ void nk::webgl::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
 
     NkCanvasDrawBatchInternalArray& drawBatchArray =
         canvas->base.drawBatchArray[currentFrameIndex];
+    NkCanvasVertexBuffer* boundBuffer = nullptr;
     for (uint32_t index = 0; index < drawBatchArray.drawBatchNum; ++index) {
         NkCanvasDrawBatchInternal& drawBatch =
             drawBatchArray.drawBatches[index];
-        NkCanvasVertexBuffer* vertexBuffer = drawBatch.buffer;
-        GLuint buffer = (GLuint)vertexBuffer->gpuVertexBuffer;
-        glBindBuffer(GL_ARRAY_BUFFER, buffer);
-        glBufferSubData(GL_ARRAY_BUFFER, 0,
-                        vertexBuffer->vertexCount * sizeof(NkCanvasVertex),
-                        vertexBuffer->vertices);
-        glEnableVertexAttribArray(vertPositionLocation);
-        glEnableVertexAttribArray(vertTexCoordLocation);
-        glEnableVertexAttribArray(vertColorLocation);
-        glVertexAttribPointer(vertPositionLocation, 2, GL_FLOAT, false,
-                              sizeof(NkCanvasVertex),
-                              (void*)offsetof(NkCanvasVertex, position));
-        glVertexAttribPointer(vertTexCoordLocation, 2, GL_FLOAT, false,
-                              sizeof(NkCanvasVertex),
-                              (void*)offsetof(NkCanvasVertex, texCoord));
-        glVertexAttribPointer(vertColorLocation, 4, GL_UNSIGNED_BYTE, true,
-                              sizeof(NkCanvasVertex),
-                              (void*)offsetof(NkCanvasVertex, color));
+        if (drawBatch.buffer != boundBuffer) {
+            boundBuffer = drawBatch.buffer;
+            glBindBuffer(GL_ARRAY_BUFFER, (GLuint)boundBuffer->gpuVertexBuffer);
+            glBufferSubData(GL_ARRAY_BUFFER, 0,
+                            boundBuffer->vertexCount * sizeof(NkCanvasElement),
+                            boundBuffer->vertices);
+        }
+        size_t base = drawBatch.bufferOffset * sizeof(NkCanvasSprite);
+        GLsizei stride = sizeof(NkCanvasSprite);
+        glVertexAttribPointer(
+            0, 4, GL_FLOAT, false, stride,
+            (void*)(base + offsetof(NkCanvasSprite, transform[0])));
+        glVertexAttribPointer(
+            1, 2, GL_FLOAT, false, stride,
+            (void*)(base + offsetof(NkCanvasSprite, transform[4])));
+        glVertexAttribPointer(2, 2, GL_FLOAT, false, stride,
+                              (void*)(base + offsetof(NkCanvasSprite, size)));
+        glVertexAttribPointer(3, 2, GL_HALF_FLOAT, false, stride,
+                              (void*)(base + offsetof(NkCanvasSprite, origin)));
+        glVertexAttribPointer(
+            4, 1, GL_FLOAT, false, stride,
+            (void*)(base + offsetof(NkCanvasSprite, rotation)));
+        glVertexAttribPointer(
+            5, 4, GL_FLOAT, false, stride,
+            (void*)(base + offsetof(NkCanvasSprite, texCoord)));
+        glVertexAttribPointer(6, 4, GL_UNSIGNED_BYTE, true, stride,
+                              (void*)(base + offsetof(NkCanvasSprite, color)));
 #if !NK_CANVAS_TEXTURE_ATLAS_ENABLED
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, drawBatch.image->texture);
 #endif
-        GLuint indexOffset = drawBatch.bufferOffset / 4 * 6;
-        glDrawElements(GL_TRIANGLES, drawBatch.count, GL_UNSIGNED_INT,
-                       reinterpret_cast<void*>(indexOffset * sizeof(GLuint)));
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, drawBatch.count);
     }
+    glBindVertexArray(0);
 }
 
 #if NK_CANVAS_TEXTURE_ATLAS_ENABLED

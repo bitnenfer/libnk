@@ -3,7 +3,7 @@
 #include "../canvas_internal.h"
 #include "../utils.h"
 #include "wasm_structs.h"
-#include <GLES2/gl2.h>
+#include <GLES3/gl3.h>
 #include <emscripten/html5_webgl.h>
 
 #define NK_IMAGE_BIT_UPLOADED               0b0001
@@ -34,6 +34,9 @@ struct NkCanvas {
     GLuint spriteProgram;
     GLuint spriteVertShader;
     GLuint spriteFragShader;
+    GLuint spriteVAO;
+    GLint resolutionLocation;
+    GLint mainTextureLocation;
 #if NK_CANVAS_TEXTURE_ATLAS_ENABLED
     GLuint textureAtlasProgram;
     GLuint textureAtlasVertShader;

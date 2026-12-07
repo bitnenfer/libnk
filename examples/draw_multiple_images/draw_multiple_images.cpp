@@ -33,7 +33,7 @@ double getSeconds() {
 }
 
 int main() {
-    NkApp* app = nk::app::create({1920, 1080, "Demo", false, 0, true});
+    NkApp* app = nk::app::create({1080, 720, "Demo", false, 0, true});
     NkCanvas* canvas = nk::app::canvas(app);
     NkHID* hid = nk::app::hid(app);
     sprites = (Sprite*)malloc(SPRITE_COUNT * sizeof(Sprite));
@@ -119,11 +119,18 @@ int main() {
 
         spriteScrollX += speedX * 0.1666f;
         spriteScrollY += speedY * 0.1666f;
+        float lastSpriteScale = spriteScale;
         spriteScale += speedZ * 0.1666f;
         if (spriteScale < 0.02f)
             spriteScale = 0.02f;
         else if (spriteScale > 2.0f)
             spriteScale = 2.0f;
+
+        float zoom = spriteScale / lastSpriteScale;
+        float mouseX = nk::hid::mouseX(hid);
+        float mouseY = nk::hid::mouseY(hid);
+        spriteScrollX = mouseX - (mouseX - spriteScrollX) * zoom;
+        spriteScrollY = mouseY - (mouseY - spriteScrollY) * zoom;
 
         nk::canvas::beginFrame(canvas);
 

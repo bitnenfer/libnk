@@ -38,6 +38,26 @@ static EM_BOOL onHTMLKeyboardEvent(int eventType,
     return false;
 }
 
+static EM_BOOL onHTMLWheelEvent(int eventType,
+                                const EmscriptenWheelEvent* wheelEvent,
+                                void* userData) {
+    NkApp* app = (NkApp*)userData;
+    float scale = 1.0f / 100.0f;
+    if (wheelEvent->deltaMode == DOM_DELTA_LINE) {
+        scale = 1.0f / 3.0f;
+    } else if (wheelEvent->deltaMode == DOM_DELTA_PAGE) {
+        scale = 1.0f;
+    }
+    NkWasmAppEvent event{};
+    event.type = NkWasmAppEventType::WHEEL;
+    event.wheel.deltaX = -(float)wheelEvent->deltaX * scale;
+    event.wheel.deltaY = -(float)wheelEvent->deltaY * scale;
+    if (app->eventBuffer.eventNum + 1 <= NK_APP_WASM_MAX_EVENTS) {
+        app->eventBuffer.events[app->eventBuffer.eventNum++] = event;
+    }
+    return true;
+}
+
 static EM_BOOL onHTMLMouseEvent(int eventType,
                                 const EmscriptenMouseEvent* mouseEvent,
                                 void* userData) {
@@ -120,6 +140,7 @@ NkApp* nk::app::create(const NkAppInfo& info) {
     emscripten_set_mousedown_callback("#nk-canvas", app, 0, &onHTMLMouseEvent);
     emscripten_set_mouseup_callback("#nk-canvas", app, 0, &onHTMLMouseEvent);
     emscripten_set_mousemove_callback("#nk-canvas", app, 0, &onHTMLMouseEvent);
+    emscripten_set_wheel_callback("#nk-canvas", app, 0, &onHTMLWheelEvent);
 
     if (info.fullScreen) {
         emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, app, 0,

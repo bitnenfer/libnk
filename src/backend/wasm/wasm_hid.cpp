@@ -41,6 +41,10 @@ void nk::hid::update(NkHID* hid, NkApp* app) {
             hid->mouse.positionX = event.mouse.x;
             hid->mouse.positionY = event.mouse.y;
             break;
+        case NkWasmAppEventType::WHEEL:
+            hid->mouse.wheelDeltaX += event.wheel.deltaX;
+            hid->mouse.wheelDeltaY += event.wheel.deltaY;
+            break;
         default:
             NK_LOG("Warning: Invalid event type %u", event.type);
             break;

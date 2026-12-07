@@ -1,11 +1,20 @@
 #include "wasm_canvas_webgpu.h"
 
+#if !NK_CANVAS_INSTANCED_SPRITES
+#error "The WebGPU backend requires NK_CANVAS_INSTANCED_SPRITES"
+#endif
+
 const char shaderSource[] = R"(
 
-struct VertexIn {
-    @location(0) position : vec2<f32>,
-    @location(1) texCoord : vec2<f32>,
-    @location(2) color : vec4<f32>
+struct SpriteIn {
+    @builtin(vertex_index) vertexId : u32,
+    @location(0) transform : vec4<f32>,
+    @location(1) translation : vec2<f32>,
+    @location(2) size : vec2<f32>,
+    @location(3) origin : vec2<f32>,
+    @location(4) rotation : f32,
+    @location(5) texRect : vec4<f32>,
+    @location(6) color : vec4<f32>
 };
 
 struct VertexOut {
@@ -17,12 +26,19 @@ struct VertexOut {
 @group(0) @binding(0) var<uniform> resolution : vec2<f32>;
 
 @vertex
-fn vsMain(vtx : VertexIn) -> VertexOut {
+fn vsMain(sprite : SpriteIn) -> VertexOut {
+    let corner = vec2<f32>(f32(sprite.vertexId & 1u), f32(sprite.vertexId >> 1u));
+    let local = (corner - sprite.origin) * sprite.size;
+    let sr = sin(sprite.rotation);
+    let cr = cos(sprite.rotation);
+    let rotated = vec2<f32>(cr * local.x - sr * local.y, sr * local.x + cr * local.y);
+    let position = sprite.transform.xy * rotated.x +
+                   sprite.transform.zw * rotated.y + sprite.translation;
     var vtxOut : VertexOut;
-    vtxOut.position = vec4<f32>((vtx.position / resolution) * 2.0 - 1.0, 0.0, 1.0);
-	vtxOut.position.y = -vtxOut.position.y;
-    vtxOut.texCoord = vtx.texCoord;
-    vtxOut.color = vtx.color;
+    vtxOut.position = vec4<f32>((position / resolution) * 2.0 - 1.0, 0.0, 1.0);
+    vtxOut.position.y = -vtxOut.position.y;
+    vtxOut.texCoord = mix(sprite.texRect.xy, sprite.texRect.zw, corner);
+    vtxOut.color = sprite.color;
     return vtxOut;
 }
 
@@ -211,21 +227,33 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
     canvas->spritePipelineLayout = wgpuDeviceCreatePipelineLayout(
         nk::webgpu::instance()->device, &pipelineLayoutDesc);
 
-    WGPUVertexAttribute vertexAttribs[3] = {};
-    vertexAttribs[0].format = WGPUVertexFormat_Float32x2;
-    vertexAttribs[0].offset = offsetof(NkCanvasVertex, position);
+    WGPUVertexAttribute vertexAttribs[7] = {};
+    vertexAttribs[0].format = WGPUVertexFormat_Float32x4;
+    vertexAttribs[0].offset = offsetof(NkCanvasSprite, transform[0]);
     vertexAttribs[0].shaderLocation = 0;
     vertexAttribs[1].format = WGPUVertexFormat_Float32x2;
-    vertexAttribs[1].offset = offsetof(NkCanvasVertex, texCoord);
+    vertexAttribs[1].offset = offsetof(NkCanvasSprite, transform[4]);
     vertexAttribs[1].shaderLocation = 1;
-    vertexAttribs[2].format = WGPUVertexFormat_Unorm8x4;
-    vertexAttribs[2].offset = offsetof(NkCanvasVertex, color);
+    vertexAttribs[2].format = WGPUVertexFormat_Float32x2;
+    vertexAttribs[2].offset = offsetof(NkCanvasSprite, size);
     vertexAttribs[2].shaderLocation = 2;
+    vertexAttribs[3].format = WGPUVertexFormat_Float16x2;
+    vertexAttribs[3].offset = offsetof(NkCanvasSprite, origin);
+    vertexAttribs[3].shaderLocation = 3;
+    vertexAttribs[4].format = WGPUVertexFormat_Float32;
+    vertexAttribs[4].offset = offsetof(NkCanvasSprite, rotation);
+    vertexAttribs[4].shaderLocation = 4;
+    vertexAttribs[5].format = WGPUVertexFormat_Float32x4;
+    vertexAttribs[5].offset = offsetof(NkCanvasSprite, texCoord);
+    vertexAttribs[5].shaderLocation = 5;
+    vertexAttribs[6].format = WGPUVertexFormat_Unorm8x4;
+    vertexAttribs[6].offset = offsetof(NkCanvasSprite, color);
+    vertexAttribs[6].shaderLocation = 6;
 
     WGPUVertexBufferLayout vertexBufferLayout{};
-    vertexBufferLayout.arrayStride = sizeof(NkCanvasVertex);
-    vertexBufferLayout.stepMode = WGPUVertexStepMode_Vertex;
-    vertexBufferLayout.attributeCount = 3;
+    vertexBufferLayout.arrayStride = sizeof(NkCanvasSprite);
+    vertexBufferLayout.stepMode = WGPUVertexStepMode_Instance;
+    vertexBufferLayout.attributeCount = 7;
     vertexBufferLayout.attributes = vertexAttribs;
 
     WGPUBlendState blendState{};
@@ -263,7 +291,7 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
     renderPipelineDesc.vertex.bufferCount = 1;
     renderPipelineDesc.vertex.buffers = &vertexBufferLayout;
     renderPipelineDesc.primitive.nextInChain = nullptr;
-    renderPipelineDesc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+    renderPipelineDesc.primitive.topology = WGPUPrimitiveTopology_TriangleStrip;
     renderPipelineDesc.primitive.stripIndexFormat = WGPUIndexFormat_Undefined;
     renderPipelineDesc.primitive.frontFace = WGPUFrontFace_CCW;
     renderPipelineDesc.primitive.cullMode = WGPUCullMode_None;
@@ -275,14 +303,6 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
     renderPipelineDesc.fragment = &fragState;
     canvas->spritePSO = wgpuDeviceCreateRenderPipeline(
         nk::webgpu::instance()->device, &renderPipelineDesc);
-
-    // upload index buffer
-    NkWebGPUBuffer* indexBuffer = (NkWebGPUBuffer*)canvas->base.gpuIndexBuffer;
-    void* mappedIndexBuffer = wgpuBufferGetMappedRange(
-        indexBuffer->buffer, 0, NK_CANVAS_MAX_INDICES_BYTE_SIZE);
-    memcpy(mappedIndexBuffer, canvas->base.indexBufferData(),
-           NK_CANVAS_MAX_INDICES_BYTE_SIZE);
-    wgpuBufferUnmap(indexBuffer->buffer);
 
     // resolution buffer
     WGPUBufferDescriptor bufferDesc{};
@@ -621,14 +641,17 @@ void nk::webgpu::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
     // Upload vertex buffer data
     NkCanvasDrawBatchInternalArray& drawBatchArray =
         canvas->base.drawBatchArray[currentFrameIndex];
+    NkCanvasVertexBuffer* uploadedBuffer = nullptr;
     for (uint32_t index = 0; index < drawBatchArray.drawBatchNum; ++index) {
-        NkCanvasDrawBatchInternal& drawBatch =
-            drawBatchArray.drawBatches[index];
-        NkCanvasVertexBuffer* vertexBuffer = drawBatch.buffer;
+        NkCanvasVertexBuffer* vertexBuffer =
+            drawBatchArray.drawBatches[index].buffer;
+        if (vertexBuffer == uploadedBuffer)
+            continue;
+        uploadedBuffer = vertexBuffer;
         NkWebGPUBuffer* buffer = (NkWebGPUBuffer*)vertexBuffer->gpuVertexBuffer;
         wgpuQueueWriteBuffer(queue, buffer->buffer, 0, vertexBuffer->vertices,
                              vertexBuffer->vertexCount *
-                                 sizeof(NkCanvasVertex));
+                                 sizeof(NkCanvasElement));
     }
 
     WGPUCommandEncoderDescriptor commandEncoderDesc{};
@@ -682,11 +705,6 @@ void nk::webgpu::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
 
     {
         wgpuRenderPassEncoderSetPipeline(renderPassEncoder, canvas->spritePSO);
-        NkWebGPUBuffer* indexBuffer =
-            (NkWebGPUBuffer*)canvas->base.gpuIndexBuffer;
-        wgpuRenderPassEncoderSetIndexBuffer(
-            renderPassEncoder, indexBuffer->buffer, WGPUIndexFormat_Uint32, 0,
-            NK_CANVAS_MAX_INDICES_BYTE_SIZE);
         wgpuRenderPassEncoderSetViewport(renderPassEncoder, 0, 0, viewWidth,
                                          viewHeight, 0.0f, 1.0f);
         wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, 0, 0, viewWidth,
@@ -702,20 +720,24 @@ void nk::webgpu::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
             0, nullptr);
 #endif
 
+        NkCanvasVertexBuffer* boundBuffer = nullptr;
         for (uint32_t index = 0; index < drawBatchArray.drawBatchNum; ++index) {
             NkCanvasDrawBatchInternal& drawBatch =
                 drawBatchArray.drawBatches[index];
-            NkWebGPUBuffer* vertexBuffer =
-                (NkWebGPUBuffer*)drawBatch.buffer->gpuVertexBuffer;
-            wgpuRenderPassEncoderSetVertexBuffer(
-                renderPassEncoder, 0, vertexBuffer->buffer, 0,
-                drawBatch.buffer->vertexCount * sizeof(NkCanvasVertex));
+            if (drawBatch.buffer != boundBuffer) {
+                boundBuffer = drawBatch.buffer;
+                NkWebGPUBuffer* vertexBuffer =
+                    (NkWebGPUBuffer*)boundBuffer->gpuVertexBuffer;
+                wgpuRenderPassEncoderSetVertexBuffer(
+                    renderPassEncoder, 0, vertexBuffer->buffer, 0,
+                    boundBuffer->vertexCount * sizeof(NkCanvasElement));
+            }
 #if !NK_CANVAS_TEXTURE_ATLAS_ENABLED
             wgpuRenderPassEncoderSetBindGroup(
                 renderPassEncoder, 1, drawBatch.image->bindGroup, 0, nullptr);
 #endif
-            wgpuRenderPassEncoderDrawIndexed(renderPassEncoder, drawBatch.count,
-                                             1, 0, drawBatch.bufferOffset, 0);
+            wgpuRenderPassEncoderDraw(renderPassEncoder, 4, drawBatch.count, 0,
+                                      drawBatch.bufferOffset);
         }
     }
     wgpuRenderPassEncoderEnd(renderPassEncoder);

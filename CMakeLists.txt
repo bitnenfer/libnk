@@ -23,14 +23,18 @@ if (WIN32)
         -DNK_PLATFORM_WINDOWS
     )
 elseif(USE_EMSCRIPTEN)
+    set(CMAKE_CXX_FLAGS_DEBUG "-O1 -g")
     add_definitions(
         -DNK_CANVAS_TEXTURE_ATLAS_ENABLED
+        -DNK_CANVAS_INSTANCED_SPRITES
         -DNK_PLATFORM_WEB
     )
     if (USE_WEBGPU)
         add_definitions(-DNK_CANVAS_WEBGPU)
         add_compile_options(--use-port=emdawnwebgpu)
         add_link_options(--use-port=emdawnwebgpu)
+    elseif(USE_WEBGL)
+        add_link_options(-sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2)
     endif()
 endif()
 

@@ -38,4 +38,5 @@ elseif (EMSCRIPTEN)
         backend/texture_packer.cpp
         )
     endif()
+    target_compile_options(nk PRIVATE -msimd128 -msse2)
 endif()

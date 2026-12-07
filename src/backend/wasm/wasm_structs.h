@@ -11,13 +11,19 @@ enum class NkWasmAppEventType {
     KEYUP,
     MOUSEMOVE,
     MOUSEDOWN,
-    MOUSEUP
+    MOUSEUP,
+    WHEEL
 };
 
 struct NkWasmAppMouseEventData {
     int32_t button;
     uint32_t x;
     uint32_t y;
+};
+
+struct NkWasmAppWheelEventData {
+    float deltaX;
+    float deltaY;
 };
 
 struct NkWasmAppKeyboardEventData {
@@ -29,6 +35,7 @@ struct NkWasmAppEvent {
     union {
         NkWasmAppMouseEventData mouse;
         NkWasmAppKeyboardEventData keyboard;
+        NkWasmAppWheelEventData wheel;
     };
 };
 
