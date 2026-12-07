@@ -10,9 +10,9 @@
 #define NK_CANVAS_MAX_DRAW_ELEMENTS_PER_BUFFER                                 \
     (1 << 16) // Seems to be a good balance
 #define NK_CANVAS_MAX_DRAW_VERTS_PER_BUFFER                                    \
-    (NK_CANVAS_MAX_DRAW_ELEMENTS_PER_BUFFER * NK_CANVAS_VERTICES_PER_QUAD)
+    (NK_CANVAS_MAX_DRAW_ELEMENTS_PER_BUFFER * NK_CANVAS_ELEMENTS_PER_QUAD)
 #define NK_CANVAS_MAX_DRAW_VERTS_PER_BUFFER_BYTE_SIZE                          \
-    (NK_CANVAS_MAX_DRAW_VERTS_PER_BUFFER * sizeof(NkCanvasVertex))
+    (NK_CANVAS_MAX_DRAW_VERTS_PER_BUFFER * sizeof(NkCanvasElement))
 #define NK_CANVAS_MAX_VERTEX_BUFFERS (1 << 7)
 #define NK_CANVAS_MAX_INDICES                                                  \
     (NK_CANVAS_MAX_DRAW_ELEMENTS_PER_BUFFER * NK_CANVAS_INDICES_PER_QUAD)
@@ -29,6 +29,11 @@
 #ifdef NK_CANVAS_BINDLESS_RESOURCE_ENABLED
 #undef NK_CANVAS_BINDLESS_RESOURCE_ENABLED
 #define NK_CANVAS_BINDLESS_RESOURCE_ENABLED 1
+#endif
+
+#ifdef NK_CANVAS_INSTANCED_SPRITES
+#undef NK_CANVAS_INSTANCED_SPRITES
+#define NK_CANVAS_INSTANCED_SPRITES 1
 #endif
 
 typedef void* NkGPUHandle;
@@ -49,10 +54,32 @@ struct NkCanvasVertex {
 #endif
 };
 
+struct NkCanvasSprite {
+    float transform[6];
+    float size[2];
+    uint16_t origin[2];
+    float rotation;
+    float texCoord[4];
+    uint32_t color;
+    uint32_t textureId;
+};
+static_assert(sizeof(NkCanvasSprite) == 64);
+
+#if NK_CANVAS_INSTANCED_SPRITES
+typedef NkCanvasSprite NkCanvasElement;
+#define NK_CANVAS_ELEMENTS_PER_QUAD    1
+#define NK_CANVAS_BATCH_COUNT_PER_QUAD 1
+#else
+typedef NkCanvasVertex NkCanvasElement;
+#define NK_CANVAS_ELEMENTS_PER_QUAD    NK_CANVAS_VERTICES_PER_QUAD
+#define NK_CANVAS_BATCH_COUNT_PER_QUAD NK_CANVAS_INDICES_PER_QUAD
+#endif
+
 struct NkCanvasVertexBuffer {
     void* gpuVertexBuffer;
     uint32_t vertexCount;
-    NkCanvasVertex* vertices;
+    NkCanvasElement* vertices;
+    bool backendOwnsVertices;
 };
 
 struct NkCanvasDrawBatchInternalArray {
@@ -65,6 +92,7 @@ struct NkCanvasDrawBatchInternalArray {
 
     NkCanvasDrawBatchInternal* drawBatches;
     uint32_t drawBatchNum;
+    uint32_t drawBatchMax;
 };
 
 struct NkCanvasVertexBufferAllocator {
@@ -77,8 +105,9 @@ struct NkCanvasVertexBufferAllocator {
     uint32_t vertexBufferNum;
 
 private:
-    NkCanvasVertexBuffer* vertexBuffers;
+    NkCanvasVertexBuffer** vertexBuffers;
     uint32_t vertexBufferMax;
+    uint32_t vertexBufferCapacity;
 };
 
 struct NkCanvasMatrix {
@@ -174,11 +203,13 @@ struct NkCanvasBase {
     void signalCurrentFrame();
     NkCanvasVertexBuffer* allocateVertexBuffer();
     const void* indexBufferData() const;
-    void pushQuad(const NkCanvasVertex* vertices, NkImage* image);
+    void pushSprite(float x, float y, float width, float height, float originX,
+                    float originY, float rotation, float u0, float v0, float u1,
+                    float v1, uint32_t color, NkImage* image);
     NkCanvasDrawBatchInternal*
     addDrawBatch(const NkCanvasDrawBatchInternal& drawBatch);
     NkCanvasDrawBatchInternal* nextDrawBatch(NkImage* image);
-    NkCanvasVertex* allocVertices();
+    NkCanvasElement* allocElements();
     float width() const;
     float height() const;
     void pushMatrix();
@@ -205,6 +236,9 @@ struct NkCanvasBase {
     void drawImage(float x, float y, float width, float height, float frameX,
                    float frameY, float frameWidth, float frameHeight,
                    uint32_t color, NkImage* image);
+    void drawSprite(const NkSprite& sprite);
+    void frameTexCoords(NkImage* image, float frameX, float frameY,
+                        float frameWidth, float frameHeight, float* texCoords);
 
 public:
     NkCanvas* canvas;
@@ -218,6 +252,9 @@ public:
     NkGPUHandle gpuFrameSyncPoint[NK_CANVAS_MAX_FRAMES];
     uint64_t gpuFrameWaitValue[NK_CANVAS_MAX_FRAMES];
     NkCanvasVertexBuffer* currVertexBuffer;
+    float lastOriginX;
+    float lastOriginY;
+    uint32_t lastOrigin;
     NkCanvasDrawBatchInternal* currDrawBatch;
     uint64_t currentFrame;
     float resolution[2];

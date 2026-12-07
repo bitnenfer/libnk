@@ -19,6 +19,7 @@ include_directories(
 if (WIN32)
     add_definitions(
         -DNK_CANVAS_BINDLESS_RESOURCE_ENABLED
+        -DNK_CANVAS_INSTANCED_SPRITES
         -DNK_PLATFORM_WINDOWS
     )
 elseif(USE_EMSCRIPTEN)
@@ -26,6 +27,11 @@ elseif(USE_EMSCRIPTEN)
         -DNK_CANVAS_TEXTURE_ATLAS_ENABLED
         -DNK_PLATFORM_WEB
     )
+    if (USE_WEBGPU)
+        add_definitions(-DNK_CANVAS_WEBGPU)
+        add_compile_options(--use-port=emdawnwebgpu)
+        add_link_options(--use-port=emdawnwebgpu)
+    endif()
 endif()
 
 

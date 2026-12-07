@@ -1,5 +1,9 @@
 #include "../utils.h"
+#if NK_CANVAS_WEBGPU
 #include "wasm_canvas_webgpu.h"
+#else
+#include "wasm_canvas_webgl.h"
+#endif
 #include "wasm_structs.h"
 
 namespace nk {

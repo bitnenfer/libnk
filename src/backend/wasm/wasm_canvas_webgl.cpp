@@ -265,6 +265,10 @@ void nk::canvas::drawImage(NkCanvas* canvas, float x, float y, float width,
 
 #undef FIXED_DRAW_IMAGE
 
+void nk::canvas::drawSprite(NkCanvas* canvas, const NkSprite& sprite) {
+    canvas->base.drawSprite(sprite);
+}
+
 void nk::canvas::beginFrame(NkCanvas* canvas, float r, float g, float b,
                             float a) {
     canvas->clearColor[0] = r;
@@ -440,7 +444,6 @@ void nk::webgl::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
         ((NkImage*)canvas->base.frameTextureAtlas.gpuTexture)->texture);
 #endif
 
-    GLuint indexOffset = 0;
     NkCanvasDrawBatchInternalArray& drawBatchArray =
         canvas->base.drawBatchArray[currentFrameIndex];
     for (uint32_t index = 0; index < drawBatchArray.drawBatchNum; ++index) {
@@ -468,10 +471,9 @@ void nk::webgl::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, drawBatch.image->texture);
 #endif
+        GLuint indexOffset = drawBatch.bufferOffset / 4 * 6;
         glDrawElements(GL_TRIANGLES, drawBatch.count, GL_UNSIGNED_INT,
                        reinterpret_cast<void*>(indexOffset * sizeof(GLuint)));
-
-        indexOffset += drawBatch.count;
     }
 }
 

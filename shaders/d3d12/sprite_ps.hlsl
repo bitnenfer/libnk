@@ -10,5 +10,5 @@ struct VertexOut {
 };
 
 float4 main(VertexOut vtx) : SV_TARGET {
-	return mainTexture[vtx.textureId].SampleLevel(samplerPoint, vtx.texCoord, 0) * vtx.color;
+	return mainTexture[vtx.textureId].Sample(samplerPoint, vtx.texCoord) * vtx.color;
 }

@@ -28,11 +28,9 @@
             }
             navigator.gpu.requestAdapter()
                 .then((adapter) => {
-                    WebGPU.mgrAdapter.create(adapter);
                     adapter.requestDevice()
                         .then((device) => {
-                            WebGPU.mgrDevice.create(device, { queueId: 1 });
-                            WebGPU.mgrQueue.create(device.queue);
+                            Module.preinitializedWebGPUDevice = device;
                             Module._main();
                         })
                         .catch((error) => {

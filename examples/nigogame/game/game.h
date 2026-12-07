@@ -4,6 +4,7 @@
 #include "moco.h"
 #include "player.h"
 #include "tilemap.h"
+#include <algorithm>
 #include <assert.h>
 #include <chrono>
 #include <nk/app.h>

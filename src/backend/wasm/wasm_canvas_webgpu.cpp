@@ -39,12 +39,8 @@ static NkWebGPUInstance webGPUInstance = {};
 
 NkWebGPUInstance* nk::webgpu::createInstance() {
     if (!webGPUInstance.device) {
-        WGPUInstanceDescriptor instanceDescriptor{};
-        instanceDescriptor.nextInChain = nullptr;
-
-        webGPUInstance.instance = wgpuCreateInstance(&instanceDescriptor);
-        webGPUInstance.adapter = (WGPUAdapter)1;
-        webGPUInstance.device = (WGPUDevice)1;
+        webGPUInstance.instance = wgpuCreateInstance(nullptr);
+        webGPUInstance.device = emscripten_webgpu_get_device();
         webGPUInstance.queue = wgpuDeviceGetQueue(webGPUInstance.device);
     }
     webGPUInstance.refCount++;
@@ -66,7 +62,7 @@ void nk::canvas_internal::initVertexBuffer(NkCanvasVertexBuffer* vertexBuffer,
     if (buffer) {
         WGPUBufferDescriptor bufferDesc{};
         bufferDesc.nextInChain = nullptr;
-        bufferDesc.label = "NkVertexBuffer::buffer";
+        bufferDesc.label = {"NkVertexBuffer::buffer", WGPU_STRLEN};
         bufferDesc.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst;
         bufferDesc.size = bufferSize;
         bufferDesc.mappedAtCreation = false;
@@ -82,7 +78,7 @@ void nk::canvas_internal::initIndexBuffer(void** gpuIndexBuffer) {
     if (buffer) {
         WGPUBufferDescriptor bufferDesc{};
         bufferDesc.nextInChain = nullptr;
-        bufferDesc.label = "NkIndexBuffer::buffer";
+        bufferDesc.label = {"NkIndexBuffer::buffer", WGPU_STRLEN};
         bufferDesc.usage = WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst;
         bufferDesc.size = NK_CANVAS_MAX_INDICES_BYTE_SIZE;
         bufferDesc.mappedAtCreation = true;
@@ -138,38 +134,27 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
     canvas->clearColor[2] = 0.0f;
     canvas->clearColor[3] = 1.0f;
 
-    WGPUSurfaceDescriptorFromCanvasHTMLSelector surfaceFromCanvas{};
+    WGPUEmscriptenSurfaceSourceCanvasHTMLSelector surfaceFromCanvas{};
     surfaceFromCanvas.chain.next = nullptr;
     surfaceFromCanvas.chain.sType =
-        WGPUSType_SurfaceDescriptorFromCanvasHTMLSelector;
-    surfaceFromCanvas.selector = "#nk-canvas";
+        WGPUSType_EmscriptenSurfaceSourceCanvasHTMLSelector;
+    surfaceFromCanvas.selector = {"#nk-canvas", WGPU_STRLEN};
 
     WGPUSurfaceDescriptor surfaceDesc{};
     surfaceDesc.nextInChain = &surfaceFromCanvas.chain;
-    surfaceDesc.label = "CanvasSurface";
+    surfaceDesc.label = {"CanvasSurface", WGPU_STRLEN};
     canvas->canvasSurface = wgpuInstanceCreateSurface(
         nk::webgpu::instance()->instance, &surfaceDesc);
-    // canvas->surfaceFormat = wgpuSurfaceGetPreferredFormat(
-    //     canvas->canvasSurface, nk::webgpu::instance()->adapter);
     canvas->surfaceFormat = WGPUTextureFormat_RGBA8Unorm;
-    WGPUSwapChainDescriptor swapChainDesc{};
-    swapChainDesc.nextInChain = nullptr;
-    swapChainDesc.label = "CanvasSwapChain";
-    swapChainDesc.usage = WGPUTextureUsage_RenderAttachment;
-    swapChainDesc.format = canvas->surfaceFormat;
-    swapChainDesc.width = app->windowWidth;   // info.width;
-    swapChainDesc.height = app->windowHeight; // info.height;
-    swapChainDesc.presentMode = WGPUPresentMode_Fifo;
-    canvas->swapChain = wgpuDeviceCreateSwapChain(
-        nk::webgpu::instance()->device, canvas->canvasSurface, &swapChainDesc);
+    nk::webgpu::configureSurface(canvas, app->windowWidth, app->windowHeight);
 
-    WGPUShaderModuleWGSLDescriptor wgslModuleDesc{};
+    WGPUShaderSourceWGSL wgslModuleDesc{};
     wgslModuleDesc.chain.next = nullptr;
-    wgslModuleDesc.chain.sType = WGPUSType_ShaderModuleWGSLDescriptor;
-    wgslModuleDesc.code = shaderSource;
+    wgslModuleDesc.chain.sType = WGPUSType_ShaderSourceWGSL;
+    wgslModuleDesc.code = {shaderSource, WGPU_STRLEN};
     WGPUShaderModuleDescriptor shaderDesc{};
     shaderDesc.nextInChain = &wgslModuleDesc.chain;
-    shaderDesc.label = "SpriteShader";
+    shaderDesc.label = {"SpriteShader", WGPU_STRLEN};
     canvas->spriteShaderModule = wgpuDeviceCreateShaderModule(
         nk::webgpu::instance()->device, &shaderDesc);
 
@@ -193,7 +178,7 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
 
     WGPUBindGroupLayoutDescriptor bindGroup0LayoutDesc{};
     bindGroup0LayoutDesc.nextInChain = nullptr;
-    bindGroup0LayoutDesc.label = "SpriteBindGroupLayout_0";
+    bindGroup0LayoutDesc.label = {"SpriteBindGroupLayout_0", WGPU_STRLEN};
     bindGroup0LayoutDesc.entryCount = 2;
     bindGroup0LayoutDesc.entries = bindGroup0LayoutEntriesGroup;
     canvas->spriteBindGroupLayout[0] = wgpuDeviceCreateBindGroupLayout(
@@ -212,7 +197,7 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
 
     WGPUBindGroupLayoutDescriptor bindGroup1LayoutDesc{};
     bindGroup1LayoutDesc.nextInChain = nullptr;
-    bindGroup1LayoutDesc.label = "SpriteBindGroupLayout_1";
+    bindGroup1LayoutDesc.label = {"SpriteBindGroupLayout_1", WGPU_STRLEN};
     bindGroup1LayoutDesc.entryCount = 1;
     bindGroup1LayoutDesc.entries = bindGroup1LayoutEntriesGroup;
     canvas->spriteBindGroupLayout[1] = wgpuDeviceCreateBindGroupLayout(
@@ -220,7 +205,7 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
 
     WGPUPipelineLayoutDescriptor pipelineLayoutDesc{};
     pipelineLayoutDesc.nextInChain = nullptr;
-    pipelineLayoutDesc.label = "SpritePipelineLayout";
+    pipelineLayoutDesc.label = {"SpritePipelineLayout", WGPU_STRLEN};
     pipelineLayoutDesc.bindGroupLayoutCount = 2;
     pipelineLayoutDesc.bindGroupLayouts = canvas->spriteBindGroupLayout;
     canvas->spritePipelineLayout = wgpuDeviceCreatePipelineLayout(
@@ -260,7 +245,7 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
     WGPUFragmentState fragState{};
     fragState.nextInChain = nullptr;
     fragState.module = canvas->spriteShaderModule;
-    fragState.entryPoint = "fsMain";
+    fragState.entryPoint = {"fsMain", WGPU_STRLEN};
     fragState.constantCount = 0;
     fragState.constants = nullptr;
     fragState.targetCount = 1;
@@ -268,11 +253,11 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
 
     WGPURenderPipelineDescriptor renderPipelineDesc{};
     renderPipelineDesc.nextInChain = nullptr;
-    renderPipelineDesc.label = "SpritePSO";
+    renderPipelineDesc.label = {"SpritePSO", WGPU_STRLEN};
     renderPipelineDesc.layout = canvas->spritePipelineLayout;
     renderPipelineDesc.vertex.nextInChain = nullptr;
     renderPipelineDesc.vertex.module = canvas->spriteShaderModule;
-    renderPipelineDesc.vertex.entryPoint = "vsMain";
+    renderPipelineDesc.vertex.entryPoint = {"vsMain", WGPU_STRLEN};
     renderPipelineDesc.vertex.constantCount = 0;
     renderPipelineDesc.vertex.constants = nullptr;
     renderPipelineDesc.vertex.bufferCount = 1;
@@ -302,7 +287,7 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
     // resolution buffer
     WGPUBufferDescriptor bufferDesc{};
     bufferDesc.nextInChain = nullptr;
-    bufferDesc.label = "Canvas::resolutionBuffer";
+    bufferDesc.label = {"Canvas::resolutionBuffer", WGPU_STRLEN};
     bufferDesc.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
     bufferDesc.size = sizeof(float) * 2;
     bufferDesc.mappedAtCreation = false;
@@ -311,7 +296,7 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
 
     WGPUSamplerDescriptor samplerDesc{};
     samplerDesc.nextInChain = nullptr;
-    samplerDesc.label = "PointSampler";
+    samplerDesc.label = {"PointSampler", WGPU_STRLEN};
     samplerDesc.addressModeU = WGPUAddressMode_ClampToEdge;
     samplerDesc.addressModeV = WGPUAddressMode_ClampToEdge;
     samplerDesc.addressModeW = WGPUAddressMode_ClampToEdge;
@@ -344,7 +329,7 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
 
     WGPUBindGroupDescriptor bindGroupDesc{};
     bindGroupDesc.nextInChain = nullptr;
-    bindGroupDesc.label = "StaticBindGroup";
+    bindGroupDesc.label = {"StaticBindGroup", WGPU_STRLEN};
     bindGroupDesc.layout = canvas->spriteBindGroupLayout[0];
     bindGroupDesc.entryCount = 2;
     bindGroupDesc.entries = staticBindGroupEntries;
@@ -425,6 +410,10 @@ void nk::canvas::drawImage(NkCanvas* canvas, float x, float y, float width,
                            frameHeight, color, image);
 }
 
+void nk::canvas::drawSprite(NkCanvas* canvas, const NkSprite& sprite) {
+    canvas->base.drawSprite(sprite);
+}
+
 void nk::canvas::beginFrame(NkCanvas* canvas, float r, float g, float b,
                             float a) {
     canvas->clearColor[0] = r;
@@ -473,7 +462,7 @@ NkImage* nk::canvas::createImage(NkCanvas* canvas, uint32_t width,
 
     WGPUTextureDescriptor textureDesc{};
     textureDesc.nextInChain = nullptr;
-    textureDesc.label = "NkImage::texture";
+    textureDesc.label = {"NkImage::texture", WGPU_STRLEN};
     textureDesc.usage = WGPUTextureUsage_TextureBinding |
                         WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc;
     textureDesc.dimension = WGPUTextureDimension_2D;
@@ -486,15 +475,13 @@ NkImage* nk::canvas::createImage(NkCanvas* canvas, uint32_t width,
     image->texture =
         wgpuDeviceCreateTexture(nk::webgpu::instance()->device, &textureDesc);
 
-    WGPUImageCopyTexture copyTextureDesc{};
-    copyTextureDesc.nextInChain = nullptr;
+    WGPUTexelCopyTextureInfo copyTextureDesc{};
     copyTextureDesc.texture = image->texture;
     copyTextureDesc.mipLevel = 0;
     copyTextureDesc.origin = {0, 0, 0};
     copyTextureDesc.aspect = WGPUTextureAspect_All;
 
-    WGPUTextureDataLayout dataLayout{};
-    dataLayout.nextInChain = nullptr;
+    WGPUTexelCopyBufferLayout dataLayout{};
     dataLayout.offset = 0;
     dataLayout.bytesPerRow = pixelSize * textureDesc.size.width;
     dataLayout.rowsPerImage = textureDesc.size.height;
@@ -508,7 +495,7 @@ NkImage* nk::canvas::createImage(NkCanvas* canvas, uint32_t width,
 
     WGPUTextureViewDescriptor textureViewDesc{};
     textureViewDesc.nextInChain = nullptr;
-    textureViewDesc.label = "Texture";
+    textureViewDesc.label = {"Texture", WGPU_STRLEN};
     textureViewDesc.format = textureDesc.format;
     textureViewDesc.dimension = WGPUTextureViewDimension_2D;
     textureViewDesc.baseMipLevel = 0;
@@ -530,7 +517,7 @@ NkImage* nk::canvas::createImage(NkCanvas* canvas, uint32_t width,
 
     WGPUBindGroupDescriptor bindGroupDesc{};
     bindGroupDesc.nextInChain = nullptr;
-    bindGroupDesc.label = "TextureBindGroup";
+    bindGroupDesc.label = {"TextureBindGroup", WGPU_STRLEN};
     bindGroupDesc.layout = canvas->spriteBindGroupLayout[1];
     bindGroupDesc.entryCount = 1;
     bindGroupDesc.entries = &textureEntry;
@@ -551,7 +538,7 @@ NkImage* nk::canvas::createRenderTargetImage(NkCanvas* canvas, uint32_t width,
 
     WGPUTextureDescriptor textureDesc{};
     textureDesc.nextInChain = nullptr;
-    textureDesc.label = "NkImage::renderTarget";
+    textureDesc.label = {"NkImage::renderTarget", WGPU_STRLEN};
     textureDesc.usage = WGPUTextureUsage_TextureBinding |
                         WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc |
                         WGPUTextureUsage_RenderAttachment;
@@ -570,7 +557,7 @@ NkImage* nk::canvas::createRenderTargetImage(NkCanvas* canvas, uint32_t width,
 
     WGPUTextureViewDescriptor textureViewDesc{};
     textureViewDesc.nextInChain = nullptr;
-    textureViewDesc.label = "RenderTargetView";
+    textureViewDesc.label = {"RenderTargetView", WGPU_STRLEN};
     textureViewDesc.format = textureDesc.format;
     textureViewDesc.dimension = WGPUTextureViewDimension_2D;
     textureViewDesc.baseMipLevel = 0;
@@ -592,7 +579,7 @@ NkImage* nk::canvas::createRenderTargetImage(NkCanvas* canvas, uint32_t width,
 
     WGPUBindGroupDescriptor bindGroupDesc{};
     bindGroupDesc.nextInChain = nullptr;
-    bindGroupDesc.label = "TextureBindGroup";
+    bindGroupDesc.label = {"TextureBindGroup", WGPU_STRLEN};
     bindGroupDesc.layout = canvas->spriteBindGroupLayout[1];
     bindGroupDesc.entryCount = 1;
     bindGroupDesc.entries = &textureEntry;
@@ -646,7 +633,7 @@ void nk::webgpu::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
 
     WGPUCommandEncoderDescriptor commandEncoderDesc{};
     commandEncoderDesc.nextInChain = nullptr;
-    commandEncoderDesc.label = "CanvasCommandEncoder";
+    commandEncoderDesc.label = {"CanvasCommandEncoder", WGPU_STRLEN};
     WGPUCommandEncoder commandEncoder =
         wgpuDeviceCreateCommandEncoder(device, &commandEncoderDesc);
 
@@ -657,13 +644,22 @@ void nk::webgpu::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
 
     WGPURenderPassColorAttachment colorAttachment{};
     colorAttachment.nextInChain = nullptr;
+    WGPUTextureView surfaceView = nullptr;
     if (canvas->renderTarget) {
         colorAttachment.view = canvas->renderTarget->textureView;
     } else {
-        colorAttachment.view =
-            wgpuSwapChainGetCurrentTextureView(canvas->swapChain);
-        ;
+        if (canvas->surfaceWidth != canvas->app->windowWidth ||
+            canvas->surfaceHeight != canvas->app->windowHeight) {
+            nk::webgpu::configureSurface(canvas, canvas->app->windowWidth,
+                                         canvas->app->windowHeight);
+        }
+        WGPUSurfaceTexture surfaceTexture{};
+        wgpuSurfaceGetCurrentTexture(canvas->canvasSurface, &surfaceTexture);
+        surfaceView = wgpuTextureCreateView(surfaceTexture.texture, nullptr);
+        wgpuTextureRelease(surfaceTexture.texture);
+        colorAttachment.view = surfaceView;
     }
+    colorAttachment.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
     colorAttachment.resolveTarget = nullptr;
     colorAttachment.loadOp = WGPULoadOp_Clear;
     colorAttachment.storeOp = WGPUStoreOp_Store;
@@ -674,7 +670,7 @@ void nk::webgpu::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
 
     WGPURenderPassDescriptor renderPassDesc{};
     renderPassDesc.nextInChain = nullptr;
-    renderPassDesc.label = "CanvasRenderPass";
+    renderPassDesc.label = {"CanvasRenderPass", WGPU_STRLEN};
     renderPassDesc.colorAttachmentCount = 1;
     renderPassDesc.colorAttachments = &colorAttachment;
     renderPassDesc.depthStencilAttachment = nullptr;
@@ -726,13 +722,31 @@ void nk::webgpu::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
 
     WGPUCommandBufferDescriptor commandBufferEncoder{};
     commandBufferEncoder.nextInChain = nullptr;
-    commandBufferEncoder.label = "CanvasCommandBuffer";
+    commandBufferEncoder.label = {"CanvasCommandBuffer", WGPU_STRLEN};
     WGPUCommandBuffer commandBuffer =
         wgpuCommandEncoderFinish(commandEncoder, &commandBufferEncoder);
     wgpuQueueSubmit(queue, 1, &commandBuffer);
 
     wgpuCommandEncoderRelease(commandEncoder);
     wgpuCommandBufferRelease(commandBuffer);
+    if (surfaceView)
+        wgpuTextureViewRelease(surfaceView);
+}
+
+void nk::webgpu::configureSurface(NkCanvas* canvas, uint32_t width,
+                                  uint32_t height) {
+    WGPUSurfaceConfiguration surfaceConfig{};
+    surfaceConfig.nextInChain = nullptr;
+    surfaceConfig.device = nk::webgpu::instance()->device;
+    surfaceConfig.format = canvas->surfaceFormat;
+    surfaceConfig.usage = WGPUTextureUsage_RenderAttachment;
+    surfaceConfig.width = width;
+    surfaceConfig.height = height;
+    surfaceConfig.alphaMode = WGPUCompositeAlphaMode_Opaque;
+    surfaceConfig.presentMode = WGPUPresentMode_Fifo;
+    wgpuSurfaceConfigure(canvas->canvasSurface, &surfaceConfig);
+    canvas->surfaceWidth = width;
+    canvas->surfaceHeight = height;
 }
 
 #if NK_CANVAS_TEXTURE_ATLAS_ENABLED
@@ -750,7 +764,7 @@ void nk::canvas_internal::initTextureAtlasResource(
 
     WGPUTextureDescriptor textureDesc{};
     textureDesc.nextInChain = nullptr;
-    textureDesc.label = "NkTextureAtlas::texture";
+    textureDesc.label = {"NkTextureAtlas::texture", WGPU_STRLEN};
     textureDesc.usage =
         WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
     textureDesc.dimension = WGPUTextureDimension_2D;
@@ -765,7 +779,7 @@ void nk::canvas_internal::initTextureAtlasResource(
 
     WGPUTextureViewDescriptor textureViewDesc{};
     textureViewDesc.nextInChain = nullptr;
-    textureViewDesc.label = "TextureAtlasView";
+    textureViewDesc.label = {"TextureAtlasView", WGPU_STRLEN};
     textureViewDesc.format = textureDesc.format;
     textureViewDesc.dimension = WGPUTextureViewDimension_2D;
     textureViewDesc.baseMipLevel = 0;
@@ -787,7 +801,7 @@ void nk::canvas_internal::initTextureAtlasResource(
 
     WGPUBindGroupDescriptor bindGroupDesc{};
     bindGroupDesc.nextInChain = nullptr;
-    bindGroupDesc.label = "TextureAtlasBindGroup";
+    bindGroupDesc.label = {"TextureAtlasBindGroup", WGPU_STRLEN};
     bindGroupDesc.layout = canvas->spriteBindGroupLayout[1];
     bindGroupDesc.entryCount = 1;
     bindGroupDesc.entries = &textureEntry;
@@ -826,8 +840,7 @@ void nk::webgpu::updateTextureAtlas(NkTextureAtlas& textureAtlas,
     WGPUQueue queue = nk::webgpu::instance()->queue;
     NkTextureAtlasResource* texture =
         (NkTextureAtlasResource*)textureAtlas.gpuTexture;
-    WGPUImageCopyTexture destImageCopy{};
-    destImageCopy.nextInChain = nullptr;
+    WGPUTexelCopyTextureInfo destImageCopy{};
     destImageCopy.texture = texture->texture;
     destImageCopy.mipLevel = 0;
     destImageCopy.origin = {0, 0, 0};
@@ -836,8 +849,7 @@ void nk::webgpu::updateTextureAtlas(NkTextureAtlas& textureAtlas,
     for (auto& entry : textureAtlas.images) {
         NkImage* image = entry.first;
         NkTextureAtlasRect& rect = entry.second;
-        WGPUImageCopyTexture srcImageCopy{};
-        srcImageCopy.nextInChain = nullptr;
+        WGPUTexelCopyTextureInfo srcImageCopy{};
         srcImageCopy.texture = image->texture;
         srcImageCopy.mipLevel = 0;
         srcImageCopy.origin = {0, 0, 0};

@@ -3,11 +3,11 @@
 #include "../canvas_internal.h"
 #include "../utils.h"
 #include "wasm_structs.h"
-#include <emscripten/html5_webgpu.h>
+#include <emscripten/html5.h>
+#include <webgpu/webgpu.h>
 
 struct NkWebGPUInstance {
     WGPUInstance instance;
-    WGPUAdapter adapter;
     WGPUDevice device;
     WGPUQueue queue;
     uint32_t refCount;
@@ -46,7 +46,8 @@ struct NkCanvas {
     NkCanvasBase base;
     NkApp* app;
     WGPUSurface canvasSurface;
-    WGPUSwapChain swapChain;
+    uint32_t surfaceWidth;
+    uint32_t surfaceHeight;
     WGPUTextureFormat surfaceFormat;
     WGPURenderPipeline spritePSO;
     WGPUShaderModule spriteShaderModule;
@@ -72,6 +73,8 @@ namespace nk {
         void destroyInstance(NkWebGPUInstance* instance);
         NkWebGPUInstance* instance();
         void drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex);
+        void configureSurface(NkCanvas* canvas, uint32_t width,
+                              uint32_t height);
 #if NK_CANVAS_TEXTURE_ATLAS_ENABLED
         void updateTextureAtlas(NkTextureAtlas& textureAtlas,
                                 WGPUCommandEncoder commandEncoder);

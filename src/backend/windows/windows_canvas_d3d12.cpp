@@ -9,15 +9,24 @@
 static NkD3D12Instance d3d12Instance = {};
 extern NkAppResizeInfo internalResizeInfo;
 
+#if !NK_CANVAS_INSTANCED_SPRITES
+#error "The D3D12 backend requires NK_CANVAS_INSTANCED_SPRITES"
+#endif
+
 #if NK_CANVAS_BINDLESS_RESOURCE_ENABLED
 static const char spriteVS[] = R"(
 const float2 resolution : register(b0);
 
-struct VertexIn {
-	float2 position : POSITION;
-	float2 texCoord : TEXCOORD;
+struct SpriteIn {
+	float4 transform : TRANSFORM0;
+	float2 translation : TRANSFORM1;
+	float2 size : TRANSFORM2;
+	float2 origin : TRANSFORM3;
+	float rotation : TRANSFORM4;
+	float4 texRect : TEXCOORD0;
 	float4 color : COLOR;
 	uint textureId : TEXCOORD1;
+	uint vertexId : SV_VertexID;
 };
 
 struct VertexOut {
@@ -27,13 +36,20 @@ struct VertexOut {
 	uint textureId : TEXCOORD1;
 };
 
-VertexOut main(VertexIn vtx) {
+VertexOut main(SpriteIn sprite) {
+	float2 corner = float2(sprite.vertexId & 1, sprite.vertexId >> 1);
+	float2 local = (corner - sprite.origin) * sprite.size;
+	float sr, cr;
+	sincos(sprite.rotation, sr, cr);
+	float2 rotated = float2(cr * local.x - sr * local.y, sr * local.x + cr * local.y);
+	float2 position = sprite.transform.xy * rotated.x +
+	                  sprite.transform.zw * rotated.y + sprite.translation;
 	VertexOut vtxOut;
-	vtxOut.position = float4((vtx.position / resolution) * 2.0 - 1.0, 0.0, 1.0);
+	vtxOut.position = float4((position / resolution) * 2.0 - 1.0, 0.0, 1.0);
 	vtxOut.position.y = -vtxOut.position.y;
-	vtxOut.texCoord = vtx.texCoord;
-	vtxOut.color = vtx.color;
-	vtxOut.textureId = vtx.textureId;
+	vtxOut.texCoord = lerp(sprite.texRect.xy, sprite.texRect.zw, corner);
+	vtxOut.color = sprite.color;
+	vtxOut.textureId = sprite.textureId;
 	return vtxOut;
 }
 
@@ -51,18 +67,22 @@ struct VertexOut {
 };
 
 float4 main(VertexOut vtx) : SV_TARGET {
-	return mainTexture[vtx.textureId].SampleLevel(samplerPoint, vtx.texCoord, 0) * vtx.color;
+	return mainTexture[vtx.textureId].Sample(samplerPoint, vtx.texCoord) * vtx.color;
 }
 )";
 #else
 static const char spriteVS[] = R"(
 const float2 resolution : register(b0);
 
-struct VertexIn {
-	float2 position : POSITION;
-	float2 texCoord : TEXCOORD;
+struct SpriteIn {
+	float4 transform : TRANSFORM0;
+	float2 translation : TRANSFORM1;
+	float2 size : TRANSFORM2;
+	float2 origin : TRANSFORM3;
+	float rotation : TRANSFORM4;
+	float4 texRect : TEXCOORD0;
 	float4 color : COLOR;
-
+	uint vertexId : SV_VertexID;
 };
 
 struct VertexOut {
@@ -71,12 +91,19 @@ struct VertexOut {
 	float4 color : COLOR;
 };
 
-VertexOut main(VertexIn vtx) {
+VertexOut main(SpriteIn sprite) {
+	float2 corner = float2(sprite.vertexId & 1, sprite.vertexId >> 1);
+	float2 local = (corner - sprite.origin) * sprite.size;
+	float sr, cr;
+	sincos(sprite.rotation, sr, cr);
+	float2 rotated = float2(cr * local.x - sr * local.y, sr * local.x + cr * local.y);
+	float2 position = sprite.transform.xy * rotated.x +
+	                  sprite.transform.zw * rotated.y + sprite.translation;
 	VertexOut vtxOut;
-	vtxOut.position = float4((vtx.position / resolution) * 2.0 - 1.0, 0.0, 1.0);
+	vtxOut.position = float4((position / resolution) * 2.0 - 1.0, 0.0, 1.0);
 	vtxOut.position.y = -vtxOut.position.y;
-	vtxOut.texCoord = vtx.texCoord;
-	vtxOut.color = vtx.color;
+	vtxOut.texCoord = lerp(sprite.texRect.xy, sprite.texRect.zw, corner);
+	vtxOut.color = sprite.color;
 	return vtxOut;
 }
 
@@ -307,13 +334,16 @@ NkImage* nk::d3d12::createImage(NkCanvas* canvas, uint32_t width,
     D3D12_RESOURCE_STATES initialState =
         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     D3D12_RESOURCE_DIMENSION dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    uint32_t mipCount = 1;
+    while ((width >> mipCount) > 0 || (height >> mipCount) > 0)
+        ++mipCount;
     D3D12_RESOURCE_DESC resourceDesc = {
         .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         .Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
         .Width = (uint64_t)width,
         .Height = height,
         .DepthOrArraySize = 1,
-        .MipLevels = 1,
+        .MipLevels = (UINT16)mipCount,
         .Format = dxgiFormat,
         .SampleDesc = {.Count = 1, .Quality = 0},
         .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
@@ -338,18 +368,62 @@ NkImage* nk::d3d12::createImage(NkCanvas* canvas, uint32_t width,
     image->buffer.resource.resource->SetName(L"NkImage::buffer");
 
     size_t pixelSize = nk::d3d12::getDXGIFormatBytes(dxgiFormat);
-    uint64_t alignedWidth =
-        nk::utils::alignSize(width, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-    uint64_t dataSize = alignedWidth * height * pixelSize;
+    uint64_t dataSize = 0;
+    nk::d3d12::instance()->device->GetCopyableFootprints(
+        &image->buffer.resource.desc, 0, mipCount, 0, nullptr, nullptr, nullptr,
+        &dataSize);
     uint64_t bufferSize = dataSize < 256 ? 256 : dataSize;
     image->buffer.uploadBuffer =
         nk::d3d12::createNativeBuffer(bufferSize, NkBufferType::UPLOAD_BUFFER,
                                       L"NkImage::uploadBuffer", nullptr);
     image->buffer.uploadBuffer->SetName(L"NkImage::uploadBuffer");
     image->state = 0;
-    image->cpuData = nk::utils::memRealloc(nullptr, pixelSize * width * height);
+    size_t cpuSize = 0;
+    for (uint32_t mip = 0; mip < mipCount; ++mip) {
+        uint32_t mipWidth = width >> mip ? width >> mip : 1;
+        uint32_t mipHeight = height >> mip ? height >> mip : 1;
+        cpuSize += pixelSize * mipWidth * mipHeight;
+    }
+    image->cpuData = nk::utils::memRealloc(nullptr, cpuSize);
     if (image->cpuData) {
         memcpy(image->cpuData, pixels, pixelSize * width * height);
+        const uint8_t* src = (const uint8_t*)image->cpuData;
+        uint8_t* dst = (uint8_t*)image->cpuData + pixelSize * width * height;
+        uint32_t srcWidth = width;
+        uint32_t srcHeight = height;
+        for (uint32_t mip = 1; mip < mipCount; ++mip) {
+            uint32_t dstWidth = srcWidth > 1 ? srcWidth / 2 : 1;
+            uint32_t dstHeight = srcHeight > 1 ? srcHeight / 2 : 1;
+            for (uint32_t y = 0; y < dstHeight; ++y) {
+                for (uint32_t x = 0; x < dstWidth; ++x) {
+                    uint32_t x0 = x * 2 < srcWidth ? x * 2 : srcWidth - 1;
+                    uint32_t y0 = y * 2 < srcHeight ? y * 2 : srcHeight - 1;
+                    uint32_t x1 = x0 + 1 < srcWidth ? x0 + 1 : x0;
+                    uint32_t y1 = y0 + 1 < srcHeight ? y0 + 1 : y0;
+                    const uint8_t* texels[4] = {src + (y0 * srcWidth + x0) * 4,
+                                                src + (y0 * srcWidth + x1) * 4,
+                                                src + (y1 * srcWidth + x0) * 4,
+                                                src + (y1 * srcWidth + x1) * 4};
+                    uint32_t alpha = 0, red = 0, green = 0, blue = 0;
+                    for (uint32_t t = 0; t < 4; ++t) {
+                        uint32_t a = texels[t][3];
+                        red += texels[t][0] * a;
+                        green += texels[t][1] * a;
+                        blue += texels[t][2] * a;
+                        alpha += a;
+                    }
+                    uint8_t* out = dst + (y * dstWidth + x) * 4;
+                    out[0] = alpha ? (uint8_t)(red / alpha) : 0;
+                    out[1] = alpha ? (uint8_t)(green / alpha) : 0;
+                    out[2] = alpha ? (uint8_t)(blue / alpha) : 0;
+                    out[3] = (uint8_t)((alpha + 2) / 4);
+                }
+            }
+            src = dst;
+            dst += pixelSize * dstWidth * dstHeight;
+            srcWidth = dstWidth;
+            srcHeight = dstHeight;
+        }
     } else {
         NK_PANIC("Error: Failed to allocate CPU memory for image.");
     }
@@ -632,41 +706,38 @@ void NkImageArray::add(NkImage* image) {
 
 void nk::canvas_internal::initVertexBuffer(NkCanvasVertexBuffer* vertexBuffer,
                                            size_t bufferSize) {
-    NkD3D12DynamicBuffer* buffer = nk::d3d12::createDynamicBuffer(
-        bufferSize, NkBufferType::VERTEX_BUFFER, L"NkCanvas::vertexBuffer");
-    if (buffer) {
-        vertexBuffer->gpuVertexBuffer = (void*)buffer;
+    NkD3D12MappedBuffer* buffer = (NkD3D12MappedBuffer*)nk::utils::memZeroAlloc(
+        1, sizeof(NkD3D12MappedBuffer));
+    if (!buffer) {
+        NK_PANIC("Error: Failed to allocate vertex buffer");
+        return;
     }
+    buffer->resource =
+        nk::d3d12::createNativeBuffer(bufferSize, NkBufferType::UPLOAD_BUFFER,
+                                      L"NkCanvas::vertexBuffer", nullptr);
+    buffer->size = bufferSize;
+    D3D12_RANGE readRange = {0, 0};
+    D3D_ASSERT(buffer->resource->Map(0, &readRange, &buffer->mapped),
+               "Error: Failed to map vertex buffer");
+    vertexBuffer->gpuVertexBuffer = (void*)buffer;
+    vertexBuffer->vertices = (NkCanvasElement*)buffer->mapped;
+    vertexBuffer->backendOwnsVertices = true;
 }
 
 void nk::canvas_internal::destroyVertexBuffer(
     NkCanvasVertexBuffer* vertexBuffer) {
     if (vertexBuffer && vertexBuffer->gpuVertexBuffer) {
-        NkD3D12DynamicBuffer* buffer =
-            (NkD3D12DynamicBuffer*)vertexBuffer->gpuVertexBuffer;
-        D3D_RELEASE(buffer->resource.resource);
-        D3D_RELEASE(buffer->uploadBuffer);
+        NkD3D12MappedBuffer* buffer =
+            (NkD3D12MappedBuffer*)vertexBuffer->gpuVertexBuffer;
+        if (buffer->resource && buffer->mapped) {
+            buffer->resource->Unmap(0, nullptr);
+        }
+        D3D_RELEASE(buffer->resource);
         nk::utils::memFree(buffer);
         vertexBuffer->gpuVertexBuffer = nullptr;
-    }
-}
-
-void nk::canvas_internal::initIndexBuffer(void** gpuIndexBuffer) {
-    NkD3D12DynamicBuffer* buffer = nk::d3d12::createDynamicBuffer(
-        NK_CANVAS_MAX_INDICES_BYTE_SIZE, NkBufferType::INDEX_BUFFER,
-        L"NkCanvas::indexBuffer");
-    if (buffer) {
-        *gpuIndexBuffer = (void*)buffer;
-    }
-}
-
-void nk::canvas_internal::destroyIndexBuffer(void** gpuIndexBuffer) {
-    if (gpuIndexBuffer && *gpuIndexBuffer) {
-        NkD3D12DynamicBuffer* buffer = (NkD3D12DynamicBuffer*)*gpuIndexBuffer;
-        D3D_RELEASE(buffer->resource.resource);
-        D3D_RELEASE(buffer->uploadBuffer);
-        nk::utils::memFree(buffer);
-        *gpuIndexBuffer = nullptr;
+        if (vertexBuffer->backendOwnsVertices) {
+            vertexBuffer->vertices = nullptr;
+        }
     }
 }
 
@@ -824,6 +895,23 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
         .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
         .Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH};
 
+    canvas->tearingSupported = false;
+    {
+        IDXGIFactory5* factory5 = nullptr;
+        if (SUCCEEDED(nk::d3d12::instance()->factory->QueryInterface(
+                IID_PPV_ARGS(&factory5)))) {
+            BOOL allowTearing = FALSE;
+            if (SUCCEEDED(factory5->CheckFeatureSupport(
+                    DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing,
+                    sizeof(allowTearing))) &&
+                allowTearing) {
+                canvas->tearingSupported = true;
+                swapChainDesc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+            }
+            factory5->Release();
+        }
+    }
+
     D3D_ASSERT(nk::d3d12::instance()->factory->CreateSwapChain(
                    (IUnknown*)canvas->commandQueue, &swapChainDesc,
                    (IDXGISwapChain**)&canvas->swapChain),
@@ -906,7 +994,7 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
     staticSamplerDesc[0].BorderColor =
         D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
     staticSamplerDesc[0].MinLOD = 0;
-    staticSamplerDesc[0].MaxLOD = 0;
+    staticSamplerDesc[0].MaxLOD = D3D12_FLOAT32_MAX;
     staticSamplerDesc[0].ShaderRegister = 0;
     staticSamplerDesc[0].RegisterSpace = 0;
     staticSamplerDesc[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -922,7 +1010,7 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
     staticSamplerDesc[1].BorderColor =
         D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
     staticSamplerDesc[1].MinLOD = 0;
-    staticSamplerDesc[1].MaxLOD = 0;
+    staticSamplerDesc[1].MaxLOD = D3D12_FLOAT32_MAX;
     staticSamplerDesc[1].ShaderRegister = 1;
     staticSamplerDesc[1].RegisterSpace = 0;
     staticSamplerDesc[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -1014,48 +1102,34 @@ NkCanvas* nk::canvas::create(NkApp* app, bool allowResize) {
     spritePSODesc.SampleDesc = {.Count = 1, .Quality = 0};
     spritePSODesc.Flags = D3D12_PIPELINE_STATE_FLAG_NONE;
 
+    D3D12_INPUT_ELEMENT_DESC inputElementDesc[] = {
+        {"TRANSFORM", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0,
+         offsetof(NkCanvasSprite, transform[0]),
+         D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+        {"TRANSFORM", 1, DXGI_FORMAT_R32G32_FLOAT, 0,
+         offsetof(NkCanvasSprite, transform[4]),
+         D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+        {"TRANSFORM", 2, DXGI_FORMAT_R32G32_FLOAT, 0,
+         offsetof(NkCanvasSprite, size),
+         D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+        {"TRANSFORM", 3, DXGI_FORMAT_R16G16_FLOAT, 0,
+         offsetof(NkCanvasSprite, origin),
+         D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+        {"TRANSFORM", 4, DXGI_FORMAT_R32_FLOAT, 0,
+         offsetof(NkCanvasSprite, rotation),
+         D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0,
+         offsetof(NkCanvasSprite, texCoord),
+         D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+        {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0,
+         offsetof(NkCanvasSprite, color),
+         D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
 #if NK_CANVAS_BINDLESS_RESOURCE_ENABLED
-    D3D12_INPUT_ELEMENT_DESC inputElementDesc[4] = {};
-#else
-    D3D12_INPUT_ELEMENT_DESC inputElementDesc[3] = {};
+        {"TEXCOORD", 1, DXGI_FORMAT_R32_UINT, 0,
+         offsetof(NkCanvasSprite, textureId),
+         D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
 #endif
-    inputElementDesc[0].SemanticName = "POSITION";
-    inputElementDesc[0].SemanticIndex = 0;
-    inputElementDesc[0].Format = DXGI_FORMAT_R32G32_FLOAT;
-    inputElementDesc[0].InputSlot = 0;
-    inputElementDesc[0].AlignedByteOffset = offsetof(NkCanvasVertex, position);
-    inputElementDesc[0].InputSlotClass =
-        D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
-    inputElementDesc[0].InstanceDataStepRate = 0;
-
-    inputElementDesc[1].SemanticName = "TEXCOORD";
-    inputElementDesc[1].SemanticIndex = 0;
-    inputElementDesc[1].Format = DXGI_FORMAT_R32G32_FLOAT;
-    inputElementDesc[1].InputSlot = 0;
-    inputElementDesc[1].AlignedByteOffset = offsetof(NkCanvasVertex, texCoord);
-    inputElementDesc[1].InputSlotClass =
-        D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
-    inputElementDesc[1].InstanceDataStepRate = 0;
-
-    inputElementDesc[2].SemanticName = "COLOR";
-    inputElementDesc[2].SemanticIndex = 0;
-    inputElementDesc[2].Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    inputElementDesc[2].InputSlot = 0;
-    inputElementDesc[2].AlignedByteOffset = offsetof(NkCanvasVertex, color);
-    inputElementDesc[2].InputSlotClass =
-        D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
-    inputElementDesc[2].InstanceDataStepRate = 0;
-
-#if NK_CANVAS_BINDLESS_RESOURCE_ENABLED
-    inputElementDesc[3].SemanticName = "TEXCOORD";
-    inputElementDesc[3].SemanticIndex = 1;
-    inputElementDesc[3].Format = DXGI_FORMAT_R32_UINT;
-    inputElementDesc[3].InputSlot = 0;
-    inputElementDesc[3].AlignedByteOffset = offsetof(NkCanvasVertex, textureId);
-    inputElementDesc[3].InputSlotClass =
-        D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
-    inputElementDesc[3].InstanceDataStepRate = 0;
-#endif
+    };
 
     spritePSODesc.InputLayout.pInputElementDescs = inputElementDesc;
     spritePSODesc.InputLayout.NumElements =
@@ -1188,6 +1262,11 @@ void nk::canvas::drawImage(NkCanvas* canvas, float x, float y, float width,
     nk::d3d12::processImage(canvas, image);
 }
 
+void nk::canvas::drawSprite(NkCanvas* canvas, const NkSprite& sprite) {
+    canvas->base.drawSprite(sprite);
+    nk::d3d12::processImage(canvas, sprite.image);
+}
+
 void nk::canvas::beginFrame(NkCanvas* canvas, float r, float g, float b,
                             float a) {
     NK_PROFILER_BEGIN_EVENT_COLOR("DrawFrame",
@@ -1256,7 +1335,12 @@ void nk::canvas::present(NkCanvas* canvas) {
         }
     }
 
-    canvas->swapChain->Present(canvas->app->vsyncEnabled, 0);
+    UINT presentFlags = 0;
+    if (!canvas->app->vsyncEnabled && canvas->tearingSupported &&
+        canvas->app->windowed) {
+        presentFlags |= DXGI_PRESENT_ALLOW_TEARING;
+    }
+    canvas->swapChain->Present(canvas->app->vsyncEnabled ? 1 : 0, presentFlags);
 
     for (uint32_t imgIndex = 0;
          imgIndex <
@@ -1335,42 +1419,6 @@ void nk::d3d12::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
         canvas->descriptorAllocators[currentFrameIndex];
     descriptorAllocator.reset();
 
-    // Upload index buffer
-    if (!canvas->base.indicesUploaded) {
-        NkD3D12DynamicBuffer* indexBuffer =
-            (NkD3D12DynamicBuffer*)canvas->base.gpuIndexBuffer;
-        void* mappedIndices = nullptr;
-        D3D_ASSERT(indexBuffer->uploadBuffer->Map(0, nullptr, &mappedIndices),
-                   "Error: Failed to map index buffer uploead buffer");
-        if (mappedIndices) {
-            memcpy(mappedIndices, canvas->base.indexBufferData(),
-                   NK_CANVAS_MAX_INDICES_BYTE_SIZE);
-        } else {
-            NK_PANIC("Error: Invalid address for index buffer");
-        }
-        indexBuffer->uploadBuffer->Unmap(0, nullptr);
-        D3D12_RESOURCE_BARRIER indexBufferBarrier[1] = {};
-        indexBufferBarrier[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        indexBufferBarrier[0].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        indexBufferBarrier[0].Transition.Subresource = 0;
-        indexBufferBarrier[0].Transition.pResource =
-            indexBuffer->resource.resource;
-        indexBufferBarrier[0].Transition.StateBefore =
-            indexBuffer->resource.state;
-        indexBufferBarrier[0].Transition.StateAfter =
-            D3D12_RESOURCE_STATE_COPY_DEST;
-
-        commandList->ResourceBarrier(1, indexBufferBarrier);
-        commandList->CopyResource(indexBuffer->resource.resource,
-                                  indexBuffer->uploadBuffer);
-        indexBufferBarrier[0].Transition.StateBefore =
-            D3D12_RESOURCE_STATE_COPY_DEST;
-        indexBufferBarrier[0].Transition.StateAfter =
-            indexBuffer->resource.state;
-        commandList->ResourceBarrier(1, indexBufferBarrier);
-        canvas->base.indicesUploaded = true;
-    }
-
     // Upload textures
     ID3D12Device* device = nk::d3d12::instance()->device;
     NkImageArray& imageUpload = canvas->imageUploads[currentFrameIndex];
@@ -1384,39 +1432,34 @@ void nk::d3d12::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
         ID3D12Resource* uploadBuffer = image->buffer.uploadBuffer;
         D3D12_RESOURCE_DESC desc = image->buffer.resource.desc;
 
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout;
-        uint32_t numRows = 0;
-        uint64_t rowSizeInBytes = 0, totalBytes = 0;
-        device->GetCopyableFootprints(&desc, 0, 1, 0, &layout, &numRows,
-                                      &rowSizeInBytes, &totalBytes);
+        uint32_t mipCount = desc.MipLevels;
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT layouts[16];
+        uint32_t numRows[16];
+        uint64_t rowSizes[16];
+        uint64_t totalBytes = 0;
+        device->GetCopyableFootprints(&desc, 0, mipCount, 0, layouts, numRows,
+                                      rowSizes, &totalBytes);
         void* mapped = nullptr;
         uploadBuffer->Map(0, nullptr, &mapped);
         size_t pixelSize = nk::d3d12::getDXGIFormatBytes(desc.Format);
-
-        for (uint32_t index = 0; index < numRows * layout.Footprint.Depth;
-             ++index) {
-            void* dstAddr = nk::utils::offsetPtr(
-                mapped, (intptr_t)(index * layout.Footprint.RowPitch));
-            const void* srcAddr = nk::utils::offsetPtr(
-                (void*)image->cpuData,
-                (intptr_t)(index * (desc.Width * pixelSize)));
-            memcpy(dstAddr, srcAddr, (size_t)rowSizeInBytes);
+        const uint8_t* srcMip = (const uint8_t*)image->cpuData;
+        for (uint32_t mip = 0; mip < mipCount; ++mip) {
+            uint32_t mipWidth = layouts[mip].Footprint.Width;
+            for (uint32_t row = 0; row < numRows[mip]; ++row) {
+                memcpy((uint8_t*)mapped + layouts[mip].Offset +
+                           row * layouts[mip].Footprint.RowPitch,
+                       srcMip + row * mipWidth * pixelSize,
+                       (size_t)rowSizes[mip]);
+            }
+            srcMip += mipWidth * numRows[mip] * pixelSize;
         }
         uploadBuffer->Unmap(0, nullptr);
-
-        D3D12_TEXTURE_COPY_LOCATION srcLocation = {};
-        srcLocation.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        srcLocation.pResource = uploadBuffer;
-        srcLocation.PlacedFootprint = layout;
-        D3D12_TEXTURE_COPY_LOCATION dstLocation = {};
-        dstLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        dstLocation.pResource = texture;
-        dstLocation.SubresourceIndex = 0;
 
         D3D12_RESOURCE_BARRIER textureBufferBarrier[1] = {};
         textureBufferBarrier[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         textureBufferBarrier[0].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        textureBufferBarrier[0].Transition.Subresource = 0;
+        textureBufferBarrier[0].Transition.Subresource =
+            D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         textureBufferBarrier[0].Transition.pResource = texture;
         textureBufferBarrier[0].Transition.StateBefore =
             image->buffer.resource.state;
@@ -1424,8 +1467,18 @@ void nk::d3d12::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
             D3D12_RESOURCE_STATE_COPY_DEST;
 
         commandList->ResourceBarrier(1, textureBufferBarrier);
-        commandList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation,
-                                       nullptr);
+        for (uint32_t mip = 0; mip < mipCount; ++mip) {
+            D3D12_TEXTURE_COPY_LOCATION srcLocation = {};
+            srcLocation.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            srcLocation.pResource = uploadBuffer;
+            srcLocation.PlacedFootprint = layouts[mip];
+            D3D12_TEXTURE_COPY_LOCATION dstLocation = {};
+            dstLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            dstLocation.pResource = texture;
+            dstLocation.SubresourceIndex = mip;
+            commandList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation,
+                                           nullptr);
+        }
 
         textureBufferBarrier[0].Transition.StateAfter =
             image->buffer.resource.state;
@@ -1444,84 +1497,19 @@ void nk::d3d12::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
     nk::d3d12::updateTextureAtlas(canvas->base.frameTextureAtlas, commandList);
 #endif
 
-    // Upload vertex buffers
     NkCanvasDrawBatchInternalArray& drawBatchArray =
         canvas->base.drawBatchArray[currentFrameIndex];
-    D3D12_RESOURCE_BARRIER* resourceBarriers =
-        (D3D12_RESOURCE_BARRIER*)_malloca(sizeof(D3D12_RESOURCE_BARRIER) *
-                                          (drawBatchArray.drawBatchNum + 1));
-    if (!resourceBarriers) {
-        NK_PANIC("Can't allocate vertex buffer barriers");
-        return;
-    }
-    for (uint32_t index = 0; index < drawBatchArray.drawBatchNum; ++index) {
-        NkCanvasDrawBatchInternal& drawBatch =
-            drawBatchArray.drawBatches[index];
-        NkCanvasVertexBuffer* vertexBuffer = drawBatch.buffer;
-        NkD3D12DynamicBuffer* vertexBufferDynamic =
-            (NkD3D12DynamicBuffer*)vertexBuffer->gpuVertexBuffer;
-        void* mappedVertices = nullptr;
-        D3D_ASSERT(
-            vertexBufferDynamic->uploadBuffer->Map(0, nullptr, &mappedVertices),
-            "Error: Failed to map vertex buffer");
-        if (mappedVertices) {
-            memcpy(mappedVertices, vertexBuffer->vertices,
-                   vertexBuffer->vertexCount * sizeof(NkCanvasVertex));
-        } else {
-            NK_PANIC("Error: Invalid address for vertex buffer");
-        }
-        D3D12_RANGE writeRange = {0, vertexBuffer->vertexCount *
-                                         sizeof(NkCanvasVertex)};
-        vertexBufferDynamic->uploadBuffer->Unmap(0, &writeRange);
-        resourceBarriers[index].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        resourceBarriers[index].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        resourceBarriers[index].Transition.Subresource = 0;
-        resourceBarriers[index].Transition.pResource =
-            vertexBufferDynamic->resource.resource;
-        resourceBarriers[index].Transition.StateBefore =
-            vertexBufferDynamic->resource.state;
-        resourceBarriers[index].Transition.StateAfter =
-            D3D12_RESOURCE_STATE_COPY_DEST;
-    }
-
-    // batch the RTV barrier with the vertex buffers
-    resourceBarriers[drawBatchArray.drawBatchNum].Type =
-        D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    resourceBarriers[drawBatchArray.drawBatchNum].Transition.pResource =
-        backbuffer;
-    resourceBarriers[drawBatchArray.drawBatchNum].Transition.StateBefore =
-        D3D12_RESOURCE_STATE_PRESENT;
-    resourceBarriers[drawBatchArray.drawBatchNum].Transition.StateAfter =
+    D3D12_RESOURCE_BARRIER resourceBarriers[1] = {};
+    resourceBarriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    resourceBarriers[0].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+    resourceBarriers[0].Transition.pResource = backbuffer;
+    resourceBarriers[0].Transition.StateBefore =
+        canvas->renderTarget ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                             : D3D12_RESOURCE_STATE_PRESENT;
+    resourceBarriers[0].Transition.StateAfter =
         D3D12_RESOURCE_STATE_RENDER_TARGET;
-    resourceBarriers[drawBatchArray.drawBatchNum].Transition.Subresource = 0;
-    resourceBarriers[drawBatchArray.drawBatchNum].Flags =
-        D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    if (canvas->renderTarget) {
-        resourceBarriers[drawBatchArray.drawBatchNum].Transition.StateBefore =
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    }
-
-    commandList->ResourceBarrier(drawBatchArray.drawBatchNum + 1,
-                                 resourceBarriers);
-    for (uint32_t index = 0; index < drawBatchArray.drawBatchNum; ++index) {
-        NkCanvasDrawBatchInternal& drawBatch =
-            drawBatchArray.drawBatches[index];
-        NkCanvasVertexBuffer* vertexBuffer = drawBatch.buffer;
-        NkD3D12DynamicBuffer* vertexBufferDynamic =
-            (NkD3D12DynamicBuffer*)vertexBuffer->gpuVertexBuffer;
-        commandList->CopyResource(vertexBufferDynamic->resource.resource,
-                                  vertexBufferDynamic->uploadBuffer);
-    }
-
-    for (uint32_t index = 0; index < drawBatchArray.drawBatchNum; ++index) {
-        D3D12_RESOURCE_STATES before =
-            resourceBarriers[index].Transition.StateBefore;
-        resourceBarriers[index].Transition.StateBefore =
-            resourceBarriers[index].Transition.StateAfter;
-        resourceBarriers[index].Transition.StateAfter = before;
-    }
-
-    commandList->ResourceBarrier(drawBatchArray.drawBatchNum, resourceBarriers);
+    resourceBarriers[0].Transition.Subresource = 0;
+    commandList->ResourceBarrier(1, resourceBarriers);
 
     // Write frame setup commands
     commandList->OMSetRenderTargets(1, &rtvHandle, true, nullptr);
@@ -1535,7 +1523,7 @@ void nk::d3d12::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
         1, &canvas->descriptorAllocators[currentFrameIndex].descriptorHeap);
     float viewDimension[] = {viewWidth, viewHeight};
     commandList->SetGraphicsRoot32BitConstants(0, 2, viewDimension, 0);
-    commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 
     D3D12_VIEWPORT viewport = {};
     viewport.TopLeftX = 0.0f;
@@ -1552,16 +1540,6 @@ void nk::d3d12::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
     scissor.right = (uint32_t)viewWidth;
     scissor.bottom = (uint32_t)viewHeight;
     commandList->RSSetScissorRects(1, &scissor);
-
-    D3D12_INDEX_BUFFER_VIEW indexBufferView{};
-    indexBufferView.BufferLocation =
-        ((NkD3D12DynamicBuffer*)canvas->base.gpuIndexBuffer)
-            ->resource.resource->GetGPUVirtualAddress();
-    indexBufferView.SizeInBytes =
-        (uint32_t)((NkD3D12DynamicBuffer*)canvas->base.gpuIndexBuffer)
-            ->resource.desc.Width;
-    indexBufferView.Format = DXGI_FORMAT_R32_UINT;
-    commandList->IASetIndexBuffer(&indexBufferView);
 
 #if NK_CANVAS_TEXTURE_ATLAS_ENABLED
     {
@@ -1599,7 +1577,7 @@ void nk::d3d12::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
             srvDesc.Shader4ComponentMapping =
                 D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             srvDesc.Texture2D.MostDetailedMip = 0;
-            srvDesc.Texture2D.MipLevels = 1;
+            srvDesc.Texture2D.MipLevels = (UINT)-1;
             srvDesc.Texture2D.PlaneSlice = 0;
             srvDesc.Texture2D.ResourceMinLODClamp = 0.0f;
             device->CreateShaderResourceView(image->buffer.resource.resource,
@@ -1614,44 +1592,58 @@ void nk::d3d12::drawFrame(NkCanvas* canvas, uint64_t currentFrameIndex) {
     // Render draw batches
     NkCanvasDrawBatchInternal* drawBatches = drawBatchArray.drawBatches;
     ID3D12Resource* vertexBuffer = nullptr;
+#if !NK_CANVAS_TEXTURE_ATLAS_ENABLED && !NK_CANVAS_BINDLESS_RESOURCE_ENABLED
+    NkImage* boundImage = nullptr;
+#endif
 
     for (uint32_t index = 0, num = drawBatchArray.drawBatchNum; index < num;
          ++index) {
         NkCanvasDrawBatchInternal& drawBatch = drawBatches[index];
-        NkD3D12DynamicBuffer* drawBatchVertexBuffer =
-            (NkD3D12DynamicBuffer*)drawBatch.buffer->gpuVertexBuffer;
-        if (vertexBuffer != drawBatchVertexBuffer->resource.resource) {
-            // vertexBuffer = drawBatchVertexBuffer->uploadBuffer;
-            vertexBuffer = drawBatchVertexBuffer->resource.resource;
+        NkD3D12MappedBuffer* drawBatchVertexBuffer =
+            (NkD3D12MappedBuffer*)drawBatch.buffer->gpuVertexBuffer;
+        if (vertexBuffer != drawBatchVertexBuffer->resource) {
+            vertexBuffer = drawBatchVertexBuffer->resource;
 
             D3D12_VERTEX_BUFFER_VIEW vertexBufferView{};
             vertexBufferView.BufferLocation =
                 vertexBuffer->GetGPUVirtualAddress();
             vertexBufferView.SizeInBytes =
-                (uint32_t)drawBatchVertexBuffer->resource.desc.Width;
-            vertexBufferView.StrideInBytes = sizeof(NkCanvasVertex);
+                (uint32_t)drawBatchVertexBuffer->size;
+            vertexBufferView.StrideInBytes = sizeof(NkCanvasSprite);
             commandList->IASetVertexBuffers(0, 1, &vertexBufferView);
         }
 #if !NK_CANVAS_TEXTURE_ATLAS_ENABLED && !NK_CANVAS_BINDLESS_RESOURCE_ENABLED
-        NkD3D12Resource& textureResource = drawBatch.image->buffer.resource;
-        NkD3D12DescriptorTable descriptorTable =
-            descriptorAllocator.allocate(1);
-        D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-        srvDesc.Format = textureResource.desc.Format;
-        srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-        srvDesc.Shader4ComponentMapping =
-            D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        srvDesc.Texture2D.MostDetailedMip = 0;
-        srvDesc.Texture2D.MipLevels = 1;
-        srvDesc.Texture2D.PlaneSlice = 0;
-        srvDesc.Texture2D.ResourceMinLODClamp = 0.0f;
-        device->CreateShaderResourceView(textureResource.resource, &srvDesc,
-                                         descriptorTable.cpuHandle(0));
-        commandList->SetGraphicsRootDescriptorTable(
-            1, descriptorTable.gpuHandle(0));
+        NkImage* image = drawBatch.image;
+        if (image != boundImage) {
+            boundImage = image;
+            if (image->descriptorFrame != canvas->base.currentFrame) {
+                NK_ASSERT_EXIT(
+                    descriptorAllocator.descriptorAllocated <
+                        NK_CANVAS_D3D12_MAX_SRV_DESCRIPTORS_PER_FRAME,
+                    "Error: Exceeded the limit of %u images per frame.",
+                    NK_CANVAS_D3D12_MAX_SRV_DESCRIPTORS_PER_FRAME);
+                NkD3D12Resource& textureResource = image->buffer.resource;
+                image->descriptorFrame = canvas->base.currentFrame;
+                image->descriptorTable = descriptorAllocator.allocate(1);
+                D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+                srvDesc.Format = textureResource.desc.Format;
+                srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                srvDesc.Shader4ComponentMapping =
+                    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                srvDesc.Texture2D.MostDetailedMip = 0;
+                srvDesc.Texture2D.MipLevels = (UINT)-1;
+                srvDesc.Texture2D.PlaneSlice = 0;
+                srvDesc.Texture2D.ResourceMinLODClamp = 0.0f;
+                device->CreateShaderResourceView(
+                    textureResource.resource, &srvDesc,
+                    image->descriptorTable.cpuHandle(0));
+            }
+            commandList->SetGraphicsRootDescriptorTable(
+                1, image->descriptorTable.gpuHandle(0));
+        }
 #endif
-        commandList->DrawIndexedInstanced(drawBatch.count, 1, 0,
-                                          drawBatch.bufferOffset, 0);
+        commandList->DrawInstanced(4, drawBatch.count, 0,
+                                   drawBatch.bufferOffset);
     }
 
     // End frame
@@ -1753,15 +1745,24 @@ void nk::d3d12::updateTextureAtlas(NkTextureAtlas& textureAtlas,
 #endif
 
 #if NK_CANVAS_BINDLESS_RESOURCE_ENABLED
-uint32_t nk::canvas_internal::addImageToTable(NkCanvas* canvas,
-                                              NkImage* image) {
-    if ((image->state & NK_IMAGE_BIT_BOUND_TO_DESCRIPTOR_TABLE) > 0) {
-        return image->textureId;
-    }
+static __declspec(noinline) uint32_t
+    bindImageToTable(NkCanvas* canvas, NkImage* image) {
+    NK_ASSERT_EXIT(canvas->imageNum <
+                       NK_CANVAS_D3D12_MAX_SRV_DESCRIPTORS_PER_FRAME,
+                   "Error: Exceeded the limit of %u images per frame.",
+                   NK_CANVAS_D3D12_MAX_SRV_DESCRIPTORS_PER_FRAME);
     uint32_t textureId = canvas->imageNum++;
     canvas->images[textureId] = image;
     image->state |= NK_IMAGE_BIT_BOUND_TO_DESCRIPTOR_TABLE;
     image->textureId = textureId;
     return textureId;
+}
+
+uint32_t nk::canvas_internal::addImageToTable(NkCanvas* canvas,
+                                              NkImage* image) {
+    if ((image->state & NK_IMAGE_BIT_BOUND_TO_DESCRIPTOR_TABLE) > 0) {
+        return image->textureId;
+    }
+    return bindImageToTable(canvas, image);
 }
 #endif

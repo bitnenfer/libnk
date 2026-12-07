@@ -89,6 +89,25 @@ struct NkCanvas;
 struct NkImage;
 ```
 
+### Canvas sprite structure
+```
+struct NkSprite {
+    float       x;              // Position
+    float       y;
+    float       rotation;       // Rotation in radians
+    float       scaleX;         // Scale (default 1.0)
+    float       scaleY;
+    float       originX;        // Pivot relative to the frame size (0.0 to 1.0)
+    float       originY;
+    float       frameX;         // Frame of the image to draw
+    float       frameY;
+    float       frameWidth;     // 0 uses the whole image
+    float       frameHeight;
+    uint32_t    color;          // Tint color (default white)
+    NkImage*    image;          // Image to draw
+};
+```
+
 ### Canvas functions
 
 **void nk::canvas::identity(NkCanvas\* canvas);**
@@ -147,6 +166,9 @@ Draws a frame of an image in (x, y) coordinates tinted by a color.
 
 Draws a frame of an image in (x, y) coordinates with a width, height and tinted by a color.
 
+**void nk::canvas::drawSprite(NkCanvas\* canvas, const NkSprite& sprite);**
+
+Draws a sprite. The sprite is transformed by its own position, rotation and scale around its origin, and then by the current transform matrix. It's faster than drawing an image with pushMatrix, translate, rotate, scale and popMatrix.
 **void nk::canvas::beginFrame(NkCanvas\* canvas, NkImage\* renderTarget float r, float g, float b, float a);**
 
 Setups the canvas to start drawing a frame into a render target.

@@ -119,6 +119,12 @@ struct NkD3D12DynamicBuffer {
     ID3D12Resource* uploadBuffer;
 };
 
+struct NkD3D12MappedBuffer {
+    ID3D12Resource* resource;
+    void* mapped;
+    uint64_t size;
+};
+
 struct NkD3D12CommandList {
     ID3D12GraphicsCommandList* commandList;
     ID3D12CommandAllocator* commandAllocator;
@@ -132,6 +138,7 @@ struct NkCanvas {
     NkD3D12CommandList commandLists[NK_CANVAS_MAX_FRAMES];
     ID3D12CommandQueue* commandQueue;
     IDXGISwapChain3* swapChain;
+    bool tearingSupported;
     ID3D12RootSignature* spriteRootSignature;
     ID3D12PipelineState* spritePSO;
     ID3D12Resource* backbuffers[NK_CANVAS_D3D12_MAX_FRAMES];
@@ -164,6 +171,9 @@ struct NkImage {
 #endif
 #if NK_CANVAS_BINDLESS_RESOURCE_ENABLED
     uint32_t textureId;
+#elif !NK_CANVAS_TEXTURE_ATLAS_ENABLED
+    uint64_t descriptorFrame;
+    NkD3D12DescriptorTable descriptorTable;
 #endif
 };
 

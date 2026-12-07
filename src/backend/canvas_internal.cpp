@@ -2,17 +2,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_M_X64) || defined(__SSE2__)
+#define NK_CANVAS_SSE2 1
+#include <emmintrin.h>
+#else
+#define NK_CANVAS_SSE2 0
+#endif
+
 void NkCanvasVertexBufferAllocator::init() {
-    vertexBuffers = (NkCanvasVertexBuffer*)nk::utils::memZeroAlloc(
-        NK_CANVAS_MAX_VERTEX_BUFFERS, sizeof(NkCanvasVertexBuffer));
+    vertexBuffers = (NkCanvasVertexBuffer**)nk::utils::memZeroAlloc(
+        NK_CANVAS_MAX_VERTEX_BUFFERS, sizeof(NkCanvasVertexBuffer*));
     vertexBufferNum = 0;
     vertexBufferMax = 0;
+    vertexBufferCapacity = NK_CANVAS_MAX_VERTEX_BUFFERS;
 }
 
 void NkCanvasVertexBufferAllocator::destroy() {
     for (uint32_t index = 0; index < vertexBufferMax; ++index) {
-        nk::utils::memFree(vertexBuffers[index].vertices);
-        nk::canvas_internal::destroyVertexBuffer(&vertexBuffers[index]);
+        NkCanvasVertexBuffer* vertexBuffer = vertexBuffers[index];
+        if (!vertexBuffer->backendOwnsVertices) {
+            nk::utils::memFree(vertexBuffer->vertices);
+        }
+        nk::canvas_internal::destroyVertexBuffer(vertexBuffer);
+        nk::utils::memFree(vertexBuffer);
     }
     nk::utils::memFree(vertexBuffers);
 }
@@ -20,27 +32,45 @@ void NkCanvasVertexBufferAllocator::destroy() {
 void NkCanvasVertexBufferAllocator::reset() { vertexBufferNum = 0; }
 
 NkCanvasVertexBuffer* NkCanvasVertexBufferAllocator::allocate() {
-    NK_ASSERT(vertexBufferNum + 1 < NK_CANVAS_MAX_VERTEX_BUFFERS,
-              "Error: Exceeded the limit of %u vertex buffers per frame.",
-              NK_CANVAS_MAX_VERTEX_BUFFERS);
-    NkCanvasVertexBuffer& vertexBuffer = vertexBuffers[vertexBufferNum++];
-    if (!vertexBuffer.gpuVertexBuffer) {
-        vertexBuffer.vertices = (NkCanvasVertex*)nk::utils::memRealloc(
-            nullptr,
-            NK_CANVAS_MAX_DRAW_VERTS_PER_BUFFER * sizeof(NkCanvasVertex));
-        nk::canvas_internal::initVertexBuffer(&vertexBuffer);
+    if (vertexBufferNum == vertexBufferMax) {
+        if (vertexBufferMax == vertexBufferCapacity) {
+            NkCanvasVertexBuffer** newVertexBuffers =
+                (NkCanvasVertexBuffer**)nk::utils::memRealloc(
+                    vertexBuffers, (size_t)vertexBufferCapacity * 2 *
+                                       sizeof(NkCanvasVertexBuffer*));
+            if (!newVertexBuffers) {
+                NK_PANIC("Error: Failed to allocate vertex buffers.");
+                return nullptr;
+            }
+            vertexBuffers = newVertexBuffers;
+            vertexBufferCapacity *= 2;
+        }
+        NkCanvasVertexBuffer* vertexBuffer =
+            (NkCanvasVertexBuffer*)nk::utils::memZeroAlloc(
+                1, sizeof(NkCanvasVertexBuffer));
+        if (!vertexBuffer) {
+            NK_PANIC("Error: Failed to allocate vertex buffer.");
+            return nullptr;
+        }
+        nk::canvas_internal::initVertexBuffer(vertexBuffer);
+        if (!vertexBuffer->vertices) {
+            vertexBuffer->vertices = (NkCanvasElement*)nk::utils::memRealloc(
+                nullptr,
+                NK_CANVAS_MAX_DRAW_VERTS_PER_BUFFER * sizeof(NkCanvasElement));
+            vertexBuffer->backendOwnsVertices = false;
+        }
+        vertexBuffers[vertexBufferMax++] = vertexBuffer;
     }
-    vertexBuffer.vertexCount = 0;
-    if (vertexBufferNum > vertexBufferMax) {
-        vertexBufferMax = vertexBufferNum;
-    }
-    return &vertexBuffer;
+    NkCanvasVertexBuffer* vertexBuffer = vertexBuffers[vertexBufferNum++];
+    vertexBuffer->vertexCount = 0;
+    return vertexBuffer;
 }
 
 void NkCanvasDrawBatchInternalArray::init() {
     drawBatches = (NkCanvasDrawBatchInternal*)nk::utils::memZeroAlloc(
         NK_CANVAS_MAX_BATCHES, sizeof(NkCanvasDrawBatchInternal));
     drawBatchNum = 0;
+    drawBatchMax = NK_CANVAS_MAX_BATCHES;
 }
 
 void NkCanvasDrawBatchInternalArray::destroy() {
@@ -51,9 +81,18 @@ void NkCanvasDrawBatchInternalArray::reset() { drawBatchNum = 0; }
 
 void NkCanvasDrawBatchInternalArray::add(
     const NkCanvasDrawBatchInternal& drawBatch) {
-    NK_ASSERT(drawBatchNum + 1 < NK_CANVAS_MAX_BATCHES,
-              "Error: Exceeded the limit of %u draw batches per frame.",
-              NK_CANVAS_MAX_BATCHES);
+    if (drawBatchNum == drawBatchMax) {
+        NkCanvasDrawBatchInternal* newDrawBatches =
+            (NkCanvasDrawBatchInternal*)nk::utils::memRealloc(
+                drawBatches,
+                (size_t)drawBatchMax * 2 * sizeof(NkCanvasDrawBatchInternal));
+        if (!newDrawBatches) {
+            NK_PANIC("Error: Failed to allocate draw batches.");
+            return;
+        }
+        drawBatches = newDrawBatches;
+        drawBatchMax *= 2;
+    }
     drawBatches[drawBatchNum++] = drawBatch;
 }
 
@@ -70,6 +109,10 @@ void NkCanvasBase::init(NkCanvas* canvas, float width, float height) {
         drawBatchArray[index].init();
         nk::canvas_internal::initFrameSyncPoint(&gpuFrameSyncPoint[index]);
     }
+#if NK_CANVAS_INSTANCED_SPRITES
+    indices = nullptr;
+    gpuIndexBuffer = nullptr;
+#else
     indices = (uint32_t*)nk::utils::memZeroAlloc(NK_CANVAS_MAX_INDICES,
                                                  NK_CANVAS_INDEX_SIZE);
 
@@ -93,10 +136,14 @@ void NkCanvasBase::init(NkCanvas* canvas, float width, float height) {
         vertex += 4;
     }
     nk::canvas_internal::initIndexBuffer(&gpuIndexBuffer);
+#endif
     whiteImage = nullptr;
     resolution[0] = width;
     resolution[1] = height;
     currVertexBuffer = nullptr;
+    lastOriginX = 0.0f;
+    lastOriginY = 0.0f;
+    lastOrigin = 0;
     lastFrameIndex = 0;
     currentFrame = 1;
     matrixStack.init();
@@ -121,9 +168,11 @@ void NkCanvasBase::destroy(NkCanvas* canvas) {
     frameTextureAtlas.destroy();
     nk::canvas_internal::destroyTextureAtlasResource(frameTextureAtlas);
 #endif
+#if !NK_CANVAS_INSTANCED_SPRITES
     nk::canvas_internal::destroyIndexBuffer(&gpuIndexBuffer);
-    nk::canvas::destroyImage(canvas, whiteImage);
     nk::utils::memFree(indices);
+#endif
+    nk::canvas::destroyImage(canvas, whiteImage);
 }
 
 void NkCanvasBase::waitCurrentFrame() {
@@ -149,10 +198,29 @@ const void* NkCanvasBase::indexBufferData() const {
     return (const void*)indices;
 }
 
-void NkCanvasBase::pushQuad(const NkCanvasVertex* vertices, NkImage* image) {
+#if NK_CANVAS_INSTANCED_SPRITES
+static inline uint16_t floatToHalf(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    uint32_t sign = (bits >> 16) & 0x8000;
+    int32_t exponent = (int32_t)((bits >> 23) & 0xff) - 112;
+    uint32_t mantissa = bits & 0x7fffff;
+    if (exponent <= 0)
+        return (uint16_t)sign;
+    if (exponent >= 31)
+        return (uint16_t)(sign | 0x7c00);
+    uint32_t half = sign | ((uint32_t)exponent << 10) | (mantissa >> 13);
+    return (uint16_t)(half + ((mantissa >> 12) & 1));
+}
+#endif
+
+void NkCanvasBase::pushSprite(float x, float y, float width, float height,
+                              float originX, float originY, float rotation,
+                              float u0, float v0, float u1, float v1,
+                              uint32_t color, NkImage* image) {
     NK_ASSERT(image != nullptr, "Error: Passing null image to canvas");
     if (!currVertexBuffer ||
-        currVertexBuffer->vertexCount + NK_CANVAS_VERTICES_PER_QUAD >
+        currVertexBuffer->vertexCount + NK_CANVAS_ELEMENTS_PER_QUAD >
             NK_CANVAS_MAX_DRAW_VERTS_PER_BUFFER) {
         bool shouldAddNewBatch = currVertexBuffer != nullptr;
         currVertexBuffer = allocateVertexBuffer();
@@ -169,24 +237,92 @@ void NkCanvasBase::pushQuad(const NkCanvasVertex* vertices, NkImage* image) {
         currDrawBatch = nextDrawBatch(image);
     }
 
-    NkCanvasVertex* writeVertices = allocVertices();
-    memcpy(writeVertices, vertices,
-           NK_CANVAS_VERTICES_PER_QUAD * sizeof(NkCanvasVertex));
-    NkCanvasMatrix& matrix = currentMatrix();
-    matrix.multiply(writeVertices[0].position[0], writeVertices[0].position[1]);
-    matrix.multiply(writeVertices[1].position[0], writeVertices[1].position[1]);
-    matrix.multiply(writeVertices[2].position[0], writeVertices[2].position[1]);
-    matrix.multiply(writeVertices[3].position[0], writeVertices[3].position[1]);
-
 #if NK_CANVAS_BINDLESS_RESOURCE_ENABLED
     uint32_t textureId = nk::canvas_internal::addImageToTable(canvas, image);
-    writeVertices[0].textureId = textureId;
-    writeVertices[1].textureId = textureId;
-    writeVertices[2].textureId = textureId;
-    writeVertices[3].textureId = textureId;
+#elif NK_CANVAS_INSTANCED_SPRITES
+    uint32_t textureId = 0;
 #endif
 
-    currDrawBatch->count += NK_CANVAS_INDICES_PER_QUAD;
+    const NkCanvasMatrix& m = currentMatrix();
+#if NK_CANVAS_INSTANCED_SPRITES
+    if (originX != lastOriginX || originY != lastOriginY) {
+        lastOriginX = originX;
+        lastOriginY = originY;
+        lastOrigin = (uint32_t)floatToHalf(originX) |
+                     ((uint32_t)floatToHalf(originY) << 16);
+    }
+#if NK_CANVAS_SSE2
+    float* dst = (float*)allocElements();
+    __m128 originBits = _mm_castsi128_ps(_mm_cvtsi32_si128((int)lastOrigin));
+    __m128i colorTexture = _mm_unpacklo_epi32(
+        _mm_cvtsi32_si128((int)color), _mm_cvtsi32_si128((int)textureId));
+    _mm_store_ps(dst, _mm_loadu_ps(m.components));
+    _mm_store_ps(dst + 4, _mm_setr_ps(m.a * x + m.c * y + m.tx,
+                                      m.b * x + m.d * y + m.ty, width, height));
+    _mm_store_ps(dst + 8, _mm_movelh_ps(
+                              _mm_unpacklo_ps(originBits, _mm_set_ss(rotation)),
+                              _mm_unpacklo_ps(_mm_set_ss(u0), _mm_set_ss(v0))));
+    _mm_store_ps(dst + 12,
+                 _mm_movelh_ps(_mm_unpacklo_ps(_mm_set_ss(u1), _mm_set_ss(v1)),
+                               _mm_castsi128_ps(colorTexture)));
+#else
+    NkCanvasSprite* sprite = allocElements();
+    sprite->transform[0] = m.a;
+    sprite->transform[1] = m.b;
+    sprite->transform[2] = m.c;
+    sprite->transform[3] = m.d;
+    sprite->transform[4] = m.a * x + m.c * y + m.tx;
+    sprite->transform[5] = m.b * x + m.d * y + m.ty;
+    sprite->size[0] = width;
+    sprite->size[1] = height;
+    memcpy(sprite->origin, &lastOrigin, sizeof(lastOrigin));
+    sprite->rotation = rotation;
+    sprite->texCoord[0] = u0;
+    sprite->texCoord[1] = v0;
+    sprite->texCoord[2] = u1;
+    sprite->texCoord[3] = v1;
+    sprite->color = color;
+    sprite->textureId = textureId;
+#endif
+#else
+    float cr = 1.0f;
+    float sr = 0.0f;
+    if (rotation != 0.0f) {
+        cr = cosf(rotation);
+        sr = sinf(rotation);
+    }
+    float axisUX = cr * width;
+    float axisUY = sr * width;
+    float axisVX = -sr * height;
+    float axisVY = cr * height;
+    float ox = -originX * width;
+    float oy = -originY * height;
+    float x0 = x + cr * ox - sr * oy, y0 = y + sr * ox + cr * oy;
+    float x1 = x0 + axisVX, y1 = y0 + axisVY;
+    float x2 = x0 + axisUX + axisVX, y2 = y0 + axisUY + axisVY;
+    float x3 = x0 + axisUX, y3 = y0 + axisUY;
+    NkCanvasVertex quad[NK_CANVAS_VERTICES_PER_QUAD] = {
+        {{m.a * x0 + m.c * y0 + m.tx, m.b * x0 + m.d * y0 + m.ty},
+         {u0, v0},
+         color},
+        {{m.a * x1 + m.c * y1 + m.tx, m.b * x1 + m.d * y1 + m.ty},
+         {u0, v1},
+         color},
+        {{m.a * x2 + m.c * y2 + m.tx, m.b * x2 + m.d * y2 + m.ty},
+         {u1, v1},
+         color},
+        {{m.a * x3 + m.c * y3 + m.tx, m.b * x3 + m.d * y3 + m.ty},
+         {u1, v0},
+         color}};
+#if NK_CANVAS_BINDLESS_RESOURCE_ENABLED
+    quad[0].textureId = textureId;
+    quad[1].textureId = textureId;
+    quad[2].textureId = textureId;
+    quad[3].textureId = textureId;
+#endif
+    memcpy(allocElements(), quad, sizeof(quad));
+#endif
+    currDrawBatch->count += NK_CANVAS_BATCH_COUNT_PER_QUAD;
 }
 
 NkCanvasDrawBatchInternal*
@@ -205,14 +341,14 @@ NkCanvasDrawBatchInternal* NkCanvasBase::nextDrawBatch(NkImage* image) {
     return addDrawBatch(drawBatch);
 }
 
-NkCanvasVertex* NkCanvasBase::allocVertices() {
-    NK_ASSERT(currVertexBuffer->vertexCount + NK_CANVAS_VERTICES_PER_QUAD <=
+NkCanvasElement* NkCanvasBase::allocElements() {
+    NK_ASSERT(currVertexBuffer->vertexCount + NK_CANVAS_ELEMENTS_PER_QUAD <=
                   NK_CANVAS_MAX_DRAW_VERTS_PER_BUFFER,
               "Error: Can't allocate more vertices.")
-    NkCanvasVertex* vertices =
+    NkCanvasElement* elements =
         &currVertexBuffer->vertices[currVertexBuffer->vertexCount];
-    currVertexBuffer->vertexCount += NK_CANVAS_VERTICES_PER_QUAD;
-    return vertices;
+    currVertexBuffer->vertexCount += NK_CANVAS_ELEMENTS_PER_QUAD;
+    return elements;
 }
 
 void NkCanvasBase::pushMatrix() { matrixStack.pushMatrix(); }
@@ -272,18 +408,10 @@ void NkCanvasBase::swapFrame(NkCanvas* canvas) {
 
 void NkCanvasBase::drawLine(float x0, float y0, float x1, float y1,
                             float lineWidth, uint32_t color) {
-    float dx = x0 - x1;
-    float dy = y0 - y1;
+    float dx = x1 - x0;
+    float dy = y1 - y0;
     float len = sqrtf(dx * dx + dy * dy);
-    float width = lineWidth * 0.5f;
-    float lx0 = x1 - width * (y1 - y0) / len;
-    float ly0 = y1 - width * (x0 - x1) / len;
-    float lx1 = x0 - width * (y1 - y0) / len;
-    float ly1 = y0 - width * (x0 - x1) / len;
-    float lx2 = x0 + width * (y1 - y0) / len;
-    float ly2 = y0 + width * (x0 - x1) / len;
-    float lx3 = x1 + width * (y1 - y0) / len;
-    float ly3 = y1 + width * (x0 - x1) / len;
+    float rotation = atan2f(dy, dx);
 
 #if NK_CANVAS_TEXTURE_ATLAS_ENABLED
     NkTextureAtlasRect textureRect = frameTextureAtlas.addImage(whiteImage);
@@ -300,11 +428,8 @@ void NkCanvasBase::drawLine(float x0, float y0, float x1, float y1,
     float v1 = 1.0f;
 #endif
 
-    NkCanvasVertex vertices[4] = {{{lx0, ly0}, {u0, v0}, color},
-                                  {{lx1, ly1}, {u0, v1}, color},
-                                  {{lx2, ly2}, {u1, v1}, color},
-                                  {{lx3, ly3}, {u1, v0}, color}};
-    pushQuad(vertices, whiteImage);
+    pushSprite(x0, y0, len, lineWidth, 0.0f, 0.5f, rotation, u0, v0, u1, v1,
+               color, whiteImage);
 }
 
 void NkCanvasBase::drawRect(float x, float y, float width, float height,
@@ -348,24 +473,45 @@ void NkCanvasBase::drawImage(float x, float y, float width, float height,
                              float frameX, float frameY, float frameWidth,
                              float frameHeight, uint32_t color,
                              NkImage* image) {
-    float imageWidth = nk::img::width(image);
-    float imageHeight = nk::img::height(image);
+    float texCoords[4];
+    frameTexCoords(image, frameX, frameY, frameWidth, frameHeight, texCoords);
+    pushSprite(x, y, width, height, 0.0f, 0.0f, 0.0f, texCoords[0],
+               texCoords[1], texCoords[2], texCoords[3], color, image);
+}
+
+void NkCanvasBase::drawSprite(const NkSprite& sprite) {
+    NkImage* image = sprite.image;
+    float frameWidth =
+        sprite.frameWidth > 0.0f ? sprite.frameWidth : nk::img::width(image);
+    float frameHeight =
+        sprite.frameHeight > 0.0f ? sprite.frameHeight : nk::img::height(image);
+    float texCoords[4];
+    frameTexCoords(image, sprite.frameX, sprite.frameY, frameWidth, frameHeight,
+                   texCoords);
+
+    pushSprite(sprite.x, sprite.y, frameWidth * sprite.scaleX,
+               frameHeight * sprite.scaleY, sprite.originX, sprite.originY,
+               sprite.rotation, texCoords[0], texCoords[1], texCoords[2],
+               texCoords[3], sprite.color, image);
+}
+
+void NkCanvasBase::frameTexCoords(NkImage* image, float frameX, float frameY,
+                                  float frameWidth, float frameHeight,
+                                  float* texCoords) {
 #if NK_CANVAS_TEXTURE_ATLAS_ENABLED
     NkTextureAtlasRect textureRect = frameTextureAtlas.addImage(image);
-    float u0 = (textureRect.x + frameX) / frameTextureAtlas.width;
-    float v0 = (textureRect.y + frameY) / frameTextureAtlas.height;
-    float u1 = (textureRect.x + frameX + frameWidth) / frameTextureAtlas.width;
-    float v1 =
+    texCoords[0] = (textureRect.x + frameX) / frameTextureAtlas.width;
+    texCoords[1] = (textureRect.y + frameY) / frameTextureAtlas.height;
+    texCoords[2] =
+        (textureRect.x + frameX + frameWidth) / frameTextureAtlas.width;
+    texCoords[3] =
         (textureRect.y + frameY + frameHeight) / frameTextureAtlas.height;
 #else
-    float u0 = frameX / imageWidth;
-    float v0 = frameY / imageHeight;
-    float u1 = (frameX + frameWidth) / imageWidth;
-    float v1 = (frameY + frameHeight) / imageHeight;
+    float imageWidth = nk::img::width(image);
+    float imageHeight = nk::img::height(image);
+    texCoords[0] = frameX / imageWidth;
+    texCoords[1] = frameY / imageHeight;
+    texCoords[2] = (frameX + frameWidth) / imageWidth;
+    texCoords[3] = (frameY + frameHeight) / imageHeight;
 #endif
-    NkCanvasVertex vertices[4] = {{{x, y}, {u0, v0}, color},
-                                  {{x, y + height}, {u0, v1}, color},
-                                  {{x + width, y + height}, {u1, v1}, color},
-                                  {{x + width, y}, {u1, v0}, color}};
-    pushQuad(vertices, image);
 }

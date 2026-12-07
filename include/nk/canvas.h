@@ -9,6 +9,22 @@ enum class NkImageFormat {
     R8G8B8A8_UNORM
 };
 
+struct NkSprite {
+    float x = 0.0f;
+    float y = 0.0f;
+    float rotation = 0.0f;
+    float scaleX = 1.0f;
+    float scaleY = 1.0f;
+    float originX = 0.0f;
+    float originY = 0.0f;
+    float frameX = 0.0f;
+    float frameY = 0.0f;
+    float frameWidth = 0.0f;
+    float frameHeight = 0.0f;
+    uint32_t color = 0xffffffff;
+    NkImage* image = nullptr;
+};
+
 namespace nk {
 
     namespace canvas {
@@ -37,6 +53,7 @@ namespace nk {
                        float height, float frameX, float frameY,
                        float frameWidth, float frameHeight, uint32_t color,
                        NkImage* image);
+        void drawSprite(NkCanvas* canvas, const NkSprite& sprite);
         void beginFrame(NkCanvas* canvas, float r = 0.0f, float g = 0.0f,
                         float b = 0.0f, float a = 1.0f);
         void beginFrame(NkCanvas* canvas, NkImage* renderTarget, float r = 0.0f,
