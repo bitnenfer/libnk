@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
     uint32_t frameCount = argc > 2 ? (uint32_t)atoi(argv[2]) : 300;
     float spriteScale = argc > 3 ? (float)atof(argv[3]) : 0.25f;
     bool animate = argc > 4 ? atoi(argv[4]) != 0 : true;
-    uint32_t mode = argc > 5 ? (uint32_t)atoi(argv[5]) : 0;
+    uint32_t mode = argc > 5 ? (uint32_t)atoi(argv[5]) : 1;
     const uint32_t warmupFrames = 60;
 
     NkApp* app = nk::app::create({1280, 720, "sprite_bench", false, 0, false});
