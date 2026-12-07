@@ -88,67 +88,49 @@ int main() {
         points[index].color = NK_COLOR_UINT(0x000000FF | randomUint());
     }
 
-#if __EMSCRIPTEN__
-    struct AppData {
-        NkApp* app;
-        NkCanvas* canvas;
-        NkHID* hid;
-        NkImage* image;
-        float& rotation;
-        Point* points;
+    auto frame = [&]() {
+        double startTime = getSeconds();
+        nk::app::update(app);
+
+        if (nk::hid::keyClick(hid, NkKeyCode::ESC)) {
+            nk::app::quit(app);
+        }
+
+        nk::canvas::beginFrame(canvas);
+
+        for (uint32_t index = 0; index < MAX_DRAW_COMMANDS - 1; ++index) {
+            nk::canvas::pushMatrix(canvas);
+            nk::canvas::translate(canvas, points[index].x, points[index].y);
+            nk::canvas::rotate(canvas, points[index].rotation);
+            nk::canvas::drawRect(canvas, -points[index].width * 0.5f,
+                                 -points[index].height * 0.5f,
+                                 points[index].width, points[index].height,
+                                 points[index].color);
+            nk::canvas::popMatrix(canvas);
+            points[index].rotation += points[index].rotationIncrement;
+        }
+
+        nk::canvas::pushMatrix(canvas);
+        nk::canvas::translate(canvas, nk::hid::mouseX(hid),
+                              nk::hid::mouseY(hid));
+        nk::canvas::rotate(canvas, -rotation);
+        nk::canvas::drawRect(canvas, -50.0f, -50.0f, 100.0f, 100.0f,
+                             NK_COLOR_UINT(0xff00ffff));
+        nk::canvas::popMatrix(canvas);
+        nk::canvas::endFrame(canvas);
+        nk::canvas::present(canvas);
+
+        rotation += 1.0f / 60.0f;
+        double endTime = getSeconds();
+        printf("%.4lf ms\n", (endTime - startTime) * 1000.0);
     };
-    AppData appData = {app, canvas, hid, image, rotation, points};
+
+#if __EMSCRIPTEN__
     emscripten_set_main_loop_arg(
-        [](void* userData) {
-            AppData* appData = (AppData*)userData;
-            NkApp* app = appData->app;
-            NkCanvas* canvas = appData->canvas;
-            NkHID* hid = appData->hid;
-            NkImage* image = appData->image;
-            float& rotation = appData->rotation;
-            Point* points = appData->points;
+        [](void* userData) { (*(decltype(frame)*)userData)(); }, &frame, 0, 1);
 #else
     while (!nk::app::shouldQuit(app)) {
-#endif
-            double startTime = getSeconds();
-            nk::app::update(app);
-
-            if (nk::hid::keyClick(hid, NkKeyCode::ESC)) {
-                nk::app::quit(app);
-            }
-
-            nk::canvas::beginFrame(canvas);
-
-            for (uint32_t index = 0; index < MAX_DRAW_COMMANDS - 1; ++index) {
-                nk::canvas::pushMatrix(canvas);
-                nk::canvas::translate(canvas, points[index].x, points[index].y);
-                nk::canvas::rotate(canvas, points[index].rotation);
-                nk::canvas::drawRect(canvas, -points[index].width * 0.5f,
-                                     -points[index].height * 0.5f,
-                                     points[index].width, points[index].height,
-                                     points[index].color);
-                nk::canvas::popMatrix(canvas);
-                points[index].rotation += points[index].rotationIncrement;
-            }
-
-            nk::canvas::pushMatrix(canvas);
-            nk::canvas::translate(canvas, nk::hid::mouseX(hid),
-                                  nk::hid::mouseY(hid));
-            nk::canvas::rotate(canvas, -rotation);
-            nk::canvas::drawRect(canvas, -50.0f, -50.0f, 100.0f, 100.0f,
-                                 NK_COLOR_UINT(0xff00ffff));
-            nk::canvas::popMatrix(canvas);
-            nk::canvas::endFrame(canvas);
-            nk::canvas::present(canvas);
-
-            rotation += 1.0f / 60.0f;
-            double endTime = getSeconds();
-            printf("%.4lf ms\n", (endTime - startTime) * 1000.0);
-
-#if __EMSCRIPTEN__
-        },
-        &appData, 0, 1);
-#else
+        frame();
     }
 #endif
 

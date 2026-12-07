@@ -87,74 +87,45 @@ int main() {
     float speedX = 0.0f;
     float speedY = 0.0f;
     float speedZ = 0.0f;
-#if __EMSCRIPTEN__
-    struct AppData {
-        NkApp* app;
-        NkCanvas* canvas;
-        NkHID* hid;
-        NkImage** images;
-        float& rotation;
-        double& deltaAccumulation;
-        double& accumulationCounter;
-    };
-    AppData appData = {app,
-                       canvas,
-                       hid,
-                       &images[0],
-                       rotation,
-                       deltaAccumulation,
-                       accumulationCounter};
-    emscripten_set_main_loop_arg(
-        [](void* userData) {
-            AppData* appData = (AppData*)userData;
-            NkApp* app = appData->app;
-            NkCanvas* canvas = appData->canvas;
-            NkHID* hid = appData->hid;
-            NkImage** images = appData->images;
-            float& rotation = appData->rotation;
-            double& deltaAccumulation = appData->deltaAccumulation;
-            double& accumulationCounter = appData->accumulationCounter;
-#else
-    while (!nk::app::shouldQuit(app)) {
-#endif
-            double startTime = getSeconds();
-            nk::app::update(app);
+    auto frame = [&]() {
+        double startTime = getSeconds();
+        nk::app::update(app);
 
-            if (nk::hid::keyClick(hid, NkKeyCode::ESC)) {
-                nk::app::quit(app);
-            }
+        if (nk::hid::keyClick(hid, NkKeyCode::ESC)) {
+            nk::app::quit(app);
+        }
 
-            speedX *= 0.95f;
-            speedY *= 0.95f;
-            speedZ *= 0.95f;
+        speedX *= 0.95f;
+        speedY *= 0.95f;
+        speedZ *= 0.95f;
 
-            if (nk::hid::keyDown(hid, NkKeyCode::A)) {
-                speedX = +300.0f * spriteScale;
-            } else if (nk::hid::keyDown(hid, NkKeyCode::D)) {
-                speedX = -300.0f * spriteScale;
-            }
+        if (nk::hid::keyDown(hid, NkKeyCode::A)) {
+            speedX = +300.0f * spriteScale;
+        } else if (nk::hid::keyDown(hid, NkKeyCode::D)) {
+            speedX = -300.0f * spriteScale;
+        }
 
-            if (nk::hid::keyDown(hid, NkKeyCode::W)) {
-                speedY = +300.0f * spriteScale;
-            } else if (nk::hid::keyDown(hid, NkKeyCode::S)) {
-                speedY = -300.0f * spriteScale;
-            }
+        if (nk::hid::keyDown(hid, NkKeyCode::W)) {
+            speedY = +300.0f * spriteScale;
+        } else if (nk::hid::keyDown(hid, NkKeyCode::S)) {
+            speedY = -300.0f * spriteScale;
+        }
 
-            if (nk::hid::mouseWheelDeltaY(hid) > 0.0f) {
-                speedZ = 0.15f * spriteScale;
-            } else if (nk::hid::mouseWheelDeltaY(hid) < 0.0f) {
-                speedZ = -0.15f * spriteScale;
-            }
+        if (nk::hid::mouseWheelDeltaY(hid) > 0.0f) {
+            speedZ = 0.15f * spriteScale;
+        } else if (nk::hid::mouseWheelDeltaY(hid) < 0.0f) {
+            speedZ = -0.15f * spriteScale;
+        }
 
-            spriteScrollX += speedX * 0.1666f;
-            spriteScrollY += speedY * 0.1666f;
-            spriteScale += speedZ * 0.1666f;
-            if (spriteScale < 0.02f)
-                spriteScale = 0.02f;
-            else if (spriteScale > 2.0f)
-                spriteScale = 2.0f;
+        spriteScrollX += speedX * 0.1666f;
+        spriteScrollY += speedY * 0.1666f;
+        spriteScale += speedZ * 0.1666f;
+        if (spriteScale < 0.02f)
+            spriteScale = 0.02f;
+        else if (spriteScale > 2.0f)
+            spriteScale = 2.0f;
 
-            nk::canvas::beginFrame(canvas);
+        nk::canvas::beginFrame(canvas);
 
 #if 0
             for (uint32_t index = 0; index < SPRITE_COUNT; ++index) {
@@ -171,43 +142,45 @@ int main() {
                 sprite.rotation -= 1.0f / 60.0f;
             }
 #else
-            nk::canvas::pushMatrix(canvas);
-            nk::canvas::translate(canvas, spriteScrollX, spriteScrollY);
-            nk::canvas::scale(canvas, spriteScale, spriteScale);
-            for (uint32_t index = 0; index < SPRITE_COUNT; ++index) {
-                nk::canvas::drawSprite(canvas, nkSprites[index]);
-                nkSprites[index].rotation += 1.0f / 60.0f;
-            }
-            nk::canvas::popMatrix(canvas);
+        nk::canvas::pushMatrix(canvas);
+        nk::canvas::translate(canvas, spriteScrollX, spriteScrollY);
+        nk::canvas::scale(canvas, spriteScale, spriteScale);
+        for (uint32_t index = 0; index < SPRITE_COUNT; ++index) {
+            nk::canvas::drawSprite(canvas, nkSprites[index]);
+            nkSprites[index].rotation += 1.0f / 60.0f;
+        }
+        nk::canvas::popMatrix(canvas);
 #endif
 
-            nk::canvas::pushMatrix(canvas);
-            nk::canvas::translate(canvas, nk::hid::mouseX(hid),
-                                  nk::hid::mouseY(hid));
-            nk::canvas::rotate(canvas, rotation);
-            nk::canvas::drawImage(canvas, -nk::img::width(images[0]) * 0.5f,
-                                  -nk::img::height(images[0]) * 0.5f,
-                                  images[0]);
-            nk::canvas::popMatrix(canvas);
-            nk::canvas::endFrame(canvas);
-            nk::canvas::present(canvas);
+        nk::canvas::pushMatrix(canvas);
+        nk::canvas::translate(canvas, nk::hid::mouseX(hid),
+                              nk::hid::mouseY(hid));
+        nk::canvas::rotate(canvas, rotation);
+        nk::canvas::drawImage(canvas, -nk::img::width(images[0]) * 0.5f,
+                              -nk::img::height(images[0]) * 0.5f, images[0]);
+        nk::canvas::popMatrix(canvas);
+        nk::canvas::endFrame(canvas);
+        nk::canvas::present(canvas);
 
-            rotation += 1.0f / 60.0f;
+        rotation += 1.0f / 60.0f;
 
-            double endTime = getSeconds();
-            deltaTime = (float)(endTime - startTime);
-            deltaAccumulation += deltaTime * 1000.0;
-            accumulationCounter += 1.0f;
-            if (accumulationCounter == 20) {
-                printf("%.4lf ms\n", deltaAccumulation / accumulationCounter);
-                accumulationCounter = 0.0f;
-                deltaAccumulation = 0.0f;
-            }
+        double endTime = getSeconds();
+        deltaTime = (float)(endTime - startTime);
+        deltaAccumulation += deltaTime * 1000.0;
+        accumulationCounter += 1.0f;
+        if (accumulationCounter == 20) {
+            printf("%.4lf ms\n", deltaAccumulation / accumulationCounter);
+            accumulationCounter = 0.0f;
+            deltaAccumulation = 0.0f;
+        }
+    };
 
 #if __EMSCRIPTEN__
-        },
-        &appData, 0, 1);
+    emscripten_set_main_loop_arg(
+        [](void* userData) { (*(decltype(frame)*)userData)(); }, &frame, 0, 1);
 #else
+    while (!nk::app::shouldQuit(app)) {
+        frame();
     }
 #endif
 
